@@ -894,7 +894,14 @@ export default function TransactionsPage(props: {
           primaryCreditCard={primaryCreditCard}
       />
 
-      <AddTransactionDialog isOpen={isAddOrEditDialogOpen} onOpenChange={setIsAddOrEditDialogOpen} accounts={accountDataForDialog} transactionToEdit={transactionToEdit} />
+      <AddTransactionDialog
+        isOpen={isAddOrEditDialogOpen}
+        onOpenChange={setIsAddOrEditDialogOpen}
+        accounts={accountDataForDialog}
+        transactionToEdit={transactionToEdit}
+        transactions={allTransactions}
+        loans={loans}
+      />
     </div>
   );
 }

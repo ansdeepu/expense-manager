@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Landmark,
   LayoutDashboard,
@@ -14,6 +14,7 @@ import {
   BookText,
   HandCoins,
   LogOut,
+  Lock,
   Menu,
 } from "lucide-react";
 import {
@@ -38,6 +39,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useEffect, useState } from "react";
 import { useAuthState } from "@/hooks/use-auth-state";
 import { cn } from "@/lib/utils";
+import {
+  isBiometricEnrolledForEmail,
+  lockBiometricSession,
+} from "@/lib/biometric-lock";
 
 const menuItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -67,11 +72,21 @@ export function Header() {
   const [user, loading] = useAuthState();
   const [clientLoaded, setClientLoaded] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [biometricEnrolled, setBiometricEnrolled] = useState(false);
   const pathname = usePathname();
+  const router = useRouter();
 
   useEffect(() => {
     setClientLoaded(true);
   }, []);
+
+  useEffect(() => {
+    if (clientLoaded && user?.email) {
+      setBiometricEnrolled(isBiometricEnrolledForEmail(user.email));
+    } else {
+      setBiometricEnrolled(false);
+    }
+  }, [clientLoaded, user?.email, pathname]);
 
   const getInitials = (name: string | null | undefined) => {
     if (!name) return "U";
@@ -214,9 +229,21 @@ export function Header() {
               <Link href="/dashboard/profile">
                 <DropdownMenuItem className="cursor-pointer">
                   <User className="mr-2 h-4 w-4" />
-                  <span>Profile</span>
+                  <span>Profile &amp; Biometrics</span>
                 </DropdownMenuItem>
               </Link>
+              {biometricEnrolled && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    lockBiometricSession(pathname);
+                    router.replace("/");
+                  }}
+                  className="cursor-pointer"
+                >
+                  <Lock className="mr-2 h-4 w-4 text-primary" />
+                  <span>Lock Session</span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 onClick={() => auth.signOut()}
