@@ -1,6 +1,12 @@
 "use client";
 
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useCallback,
+} from "react";
 import {
   Dialog,
   DialogContent,
@@ -101,6 +107,14 @@ type ActiveFieldTarget =
   | { kind: "income" }
   | { kind: "transfer" };
 
+interface DropdownPosition {
+  top?: number;
+  bottom?: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+}
+
 export function AddTransactionDialog({
   isOpen,
   onOpenChange,
@@ -129,22 +143,17 @@ export function AddTransactionDialog({
   const [date, setDate] = useState(format(new Date(), "yyyy-MM-dd"));
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const initialExpenseItem = {
-    id: Date.now(),
-    description: "",
-    amount: "",
-    categoryId: "",
-    subcategory: "",
-  };
-  const [expenseItems, setExpenseItems] = useState<ExpenseItem[]>([
-    initialExpenseItem,
-  ]);
   const primaryAccount = accountData.find(
     (acc) => "isPrimary" in acc && (acc as Account).isPrimary
   );
+  const primaryAccountId = primaryAccount?.id;
+
+  const [expenseItems, setExpenseItems] = useState<ExpenseItem[]>([
+    { id: Date.now(), description: "", amount: "", categoryId: "", subcategory: "" },
+  ]);
   const [expensePaymentMethod, setExpensePaymentMethod] = useState<
     string | undefined
-  >(primaryAccount?.id);
+  >(primaryAccountId);
   const [expenseFrequency, setExpenseFrequency] = useState<
     "regular" | "occasional"
   >("regular");
@@ -156,7 +165,7 @@ export function AddTransactionDialog({
     string | undefined
   >();
   const [incomeAccountId, setIncomeAccountId] = useState<string | undefined>(
-    primaryAccount?.id
+    primaryAccountId
   );
 
   const [transferAmount, setTransferAmount] = useState("");
@@ -164,19 +173,20 @@ export function AddTransactionDialog({
   const [fromAccountId, setFromAccountId] = useState<string | undefined>();
   const [toAccountId, setToAccountId] = useState<string | undefined>();
 
-  // Autocomplete suggestion positioning & active field state
+  // Autocomplete suggestion positioning & active field refs/state
   const dialogContainerRef = useRef<HTMLDivElement | null>(null);
+  const dropdownMenuRef = useRef<HTMLDivElement | null>(null);
   const activeElementRef = useRef<HTMLTextAreaElement | null>(null);
+  const optionButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const wasOpenRef = useRef(false);
+
   const [activeTarget, setActiveTarget] = useState<ActiveFieldTarget | null>(
     null
   );
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
-  const [dropdownCoords, setDropdownCoords] = useState<{
-    top: number;
-    left: number;
-    width: number;
-  } | null>(null);
+  const [dropdownCoords, setDropdownCoords] =
+    useState<DropdownPosition | null>(null);
 
   useEffect(() => {
     if (user && db) {
@@ -330,14 +340,12 @@ export function AddTransactionDialog({
     if (!activeTarget) return [];
     const queryText = currentActiveQuery.trim().toLowerCase();
 
-    // Only show suggestions when the user starts typing (1+ characters)
     if (!queryText) return [];
 
     const matches = allDescriptionSuggestions.filter((item) =>
       item.normalized.includes(queryText)
     );
 
-    // If the only match is already identical to what's typed, hide redundant popup
     if (
       matches.length === 1 &&
       matches[0].normalized === queryText &&
@@ -350,35 +358,62 @@ export function AddTransactionDialog({
 
     return matches
       .sort((a, b) => {
-        // 1. Exact prefix match first
         const aStarts = a.normalized.startsWith(queryText) ? 1 : 0;
         const bStarts = b.normalized.startsWith(queryText) ? 1 : 0;
         if (aStarts !== bStarts) return bStarts - aStarts;
 
-        // 2. Prioritize descriptions used in the current transaction tab type
         const aSameType = a.types.has(activeType) ? 1 : 0;
         const bSameType = b.types.has(activeType) ? 1 : 0;
         if (aSameType !== bSameType) return bSameType - aSameType;
 
-        // 3. Frequency of use
         if (a.count !== b.count) return b.count - a.count;
 
-        // 4. Most recently used
         return b.lastUsedTime - a.lastUsedTime;
       })
-      .slice(0, 8);
+      .slice(0, 10);
   }, [activeTarget, currentActiveQuery, allDescriptionSuggestions]);
 
   const updateDropdownPosition = useCallback(() => {
     if (!activeElementRef.current || !dialogContainerRef.current) return;
     const inputRect = activeElementRef.current.getBoundingClientRect();
     const containerRect = dialogContainerRef.current.getBoundingClientRect();
+    const viewportHeight = window.innerHeight;
 
-    setDropdownCoords({
-      top: inputRect.bottom - containerRect.top + 4,
-      left: inputRect.left - containerRect.left,
-      width: Math.max(inputRect.width, 250),
-    });
+    const spaceBelow = viewportHeight - inputRect.bottom - 16;
+    const spaceAbove = inputRect.top - 16;
+    const preferredHeight = 230;
+
+    // Flip upward if space below is tight and space above is larger
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(
+      120,
+      Math.min(preferredHeight, openUpward ? spaceAbove - 8 : spaceBelow - 8)
+    );
+
+    const width = Math.min(
+      Math.max(inputRect.width, 280),
+      Math.max(containerRect.width - 8, 260)
+    );
+    let left = inputRect.left - containerRect.left;
+    if (left + width > containerRect.width) {
+      left = Math.max(0, containerRect.width - width);
+    }
+
+    if (openUpward) {
+      setDropdownCoords({
+        bottom: containerRect.bottom - inputRect.top + 4,
+        left,
+        width,
+        maxHeight,
+      });
+    } else {
+      setDropdownCoords({
+        top: inputRect.bottom - containerRect.top + 4,
+        left,
+        width,
+        maxHeight,
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -388,27 +423,76 @@ export function AddTransactionDialog({
     }
   }, [currentActiveQuery, dropdownOpen, updateDropdownPosition]);
 
-  const resetForms = () => {
+  // Keep position aligned on viewport resize (important in resizable desktop PWA windows)
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const handleResize = () => updateDropdownPosition();
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [dropdownOpen, updateDropdownPosition]);
+
+  // Ref-based outside pointerdown listener (replaces fragile onBlur setTimeout!)
+  // Allows clicking scrollbar, header, or any suggestion via mouse, touchpad, or touch without closing prematurely.
+  useEffect(() => {
+    if (!dropdownOpen) return;
+
+    const handlePointerDownOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (dropdownMenuRef.current?.contains(target)) return;
+      if (activeElementRef.current?.contains(target)) return;
+      setDropdownOpen(false);
+    };
+
+    document.addEventListener("pointerdown", handlePointerDownOutside, true);
+    return () => {
+      document.removeEventListener(
+        "pointerdown",
+        handlePointerDownOutside,
+        true
+      );
+    };
+  }, [dropdownOpen]);
+
+  // Scroll highlighted option into view on keyboard navigation
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const btn = optionButtonRefs.current[highlightedIndex];
+    if (btn) {
+      btn.scrollIntoView({ block: "nearest" });
+    }
+  }, [highlightedIndex, dropdownOpen]);
+
+  const resetForms = useCallback(() => {
     setDate(format(new Date(), "yyyy-MM-dd"));
     setTransactionType("expense");
-    setExpenseItems([initialExpenseItem]);
-    setExpensePaymentMethod(primaryAccount?.id);
+    setExpenseItems([
+      {
+        id: Date.now(),
+        description: "",
+        amount: "",
+        categoryId: "",
+        subcategory: "",
+      },
+    ]);
+    setExpensePaymentMethod(primaryAccountId);
     setExpenseFrequency("regular");
     setIncomeAmount("");
     setIncomeDescription("");
     setIncomeCategory(undefined);
     setIncomeSubcategory(undefined);
-    setIncomeAccountId(primaryAccount?.id);
+    setIncomeAccountId(primaryAccountId);
     setTransferAmount("");
     setTransferDescription("");
     setFromAccountId(undefined);
     setToAccountId(undefined);
     setDropdownOpen(false);
     setActiveTarget(null);
-  };
+  }, [primaryAccountId]);
 
+  // Only initialize/reset form when dialog transitions open or transactionToEdit changes (never mid-typing)
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
       if (transactionToEdit) {
         setTransactionType(transactionToEdit.type);
         setDate(format(new Date(transactionToEdit.date), "yyyy-MM-dd"));
@@ -462,28 +546,41 @@ export function AddTransactionDialog({
       } else {
         resetForms();
       }
-    } else {
+      wasOpenRef.current = true;
+    } else if (!isOpen) {
+      wasOpenRef.current = false;
       setDropdownOpen(false);
       setActiveTarget(null);
     }
-  }, [isOpen, transactionToEdit, categories, primaryAccount]);
+  }, [isOpen, transactionToEdit, categories, resetForms]);
+
+  // Fill default account if accounts load right after dialog opened
+  useEffect(() => {
+    if (isOpen && !transactionToEdit && primaryAccountId) {
+      setExpensePaymentMethod((prev) => prev || primaryAccountId);
+      setIncomeAccountId((prev) => prev || primaryAccountId);
+    }
+  }, [isOpen, transactionToEdit, primaryAccountId]);
 
   const handleExpenseItemChange = (
     index: number,
     field: keyof ExpenseItem,
     value: string
   ) => {
-    const newItems = [...expenseItems];
-    newItems[index] = { ...newItems[index], [field]: value };
-    if (field === "categoryId") {
-      newItems[index].subcategory = "";
-    }
-    setExpenseItems(newItems);
+    setExpenseItems((prev) => {
+      const next = [...prev];
+      if (!next[index]) return prev;
+      next[index] = { ...next[index], [field]: value };
+      if (field === "categoryId") {
+        next[index].subcategory = "";
+      }
+      return next;
+    });
   };
 
   const addExpenseItem = () => {
-    setExpenseItems([
-      ...expenseItems,
+    setExpenseItems((prev) => [
+      ...prev,
       {
         id: Date.now(),
         description: "",
@@ -495,14 +592,14 @@ export function AddTransactionDialog({
   };
 
   const removeExpenseItem = (index: number) => {
-    if (expenseItems.length > 1) {
-      setExpenseItems(expenseItems.filter((_, i) => i !== index));
-    }
+    setExpenseItems((prev) =>
+      prev.length > 1 ? prev.filter((_, i) => i !== index) : prev
+    );
   };
 
   const handleExpenseAmountBlur = (index: number) => {
     const item = expenseItems[index];
-    if (item.amount.trim() === "") return;
+    if (!item || item.amount.trim() === "") return;
     const result = evaluateMath(item.amount);
     if (result !== null) {
       handleExpenseItemChange(index, "amount", String(result));
@@ -573,82 +670,91 @@ export function AddTransactionDialog({
     return categories.filter((c) => c && c.type === "income");
   }, [categories]);
 
-  const applySuggestion = (suggestion: DescriptionSuggestion) => {
-    if (!activeTarget) return;
+  const applySuggestion = useCallback(
+    (suggestion: DescriptionSuggestion) => {
+      if (!activeTarget) return;
 
-    if (activeTarget.kind === "expense") {
-      const idx = activeTarget.index;
-      const currentItem = expenseItems[idx];
-      if (!currentItem) return;
+      if (activeTarget.kind === "expense") {
+        const idx = activeTarget.index;
+        setExpenseItems((prev) => {
+          const currentItem = prev[idx];
+          if (!currentItem) return prev;
 
-      const updatedItems = [...expenseItems];
-      let resolvedCatId = currentItem.categoryId;
-      let resolvedSubcat = currentItem.subcategory;
+          const updatedItems = [...prev];
+          let resolvedCatId = currentItem.categoryId;
+          let resolvedSubcat = currentItem.subcategory;
 
-      // Auto-populate Category & Sub-category if not yet selected on this row
-      if (!resolvedCatId) {
-        const matchedCat =
-          expenseCategoriesForDropdown.find(
-            (c) => c.id === suggestion.lastCategoryId
-          ) ||
-          expenseCategoriesForDropdown.find(
-            (c) =>
-              suggestion.lastCategoryName &&
-              c.name.toLowerCase() ===
-                suggestion.lastCategoryName.toLowerCase()
-          );
+          if (!resolvedCatId) {
+            const matchedCat =
+              expenseCategoriesForDropdown.find(
+                (c) => c.id === suggestion.lastCategoryId
+              ) ||
+              expenseCategoriesForDropdown.find(
+                (c) =>
+                  suggestion.lastCategoryName &&
+                  c.name.toLowerCase() ===
+                    suggestion.lastCategoryName.toLowerCase()
+              );
 
-        if (matchedCat) {
-          resolvedCatId = matchedCat.id;
-          if (
-            suggestion.lastSubcategory &&
-            matchedCat.subcategories?.some(
-              (s) => s.name === suggestion.lastSubcategory
-            )
-          ) {
-            resolvedSubcat = suggestion.lastSubcategory;
+            if (matchedCat) {
+              resolvedCatId = matchedCat.id;
+              if (
+                suggestion.lastSubcategory &&
+                matchedCat.subcategories?.some(
+                  (s) => s.name === suggestion.lastSubcategory
+                )
+              ) {
+                resolvedSubcat = suggestion.lastSubcategory;
+              }
+            }
+          }
+
+          updatedItems[idx] = {
+            ...currentItem,
+            description: suggestion.description,
+            categoryId: resolvedCatId,
+            subcategory: resolvedSubcat,
+          };
+          return updatedItems;
+        });
+      } else if (activeTarget.kind === "income") {
+        setIncomeDescription(suggestion.description);
+        if (!incomeCategory) {
+          const matchedIncomeCat =
+            incomeDropdownCategories.find(
+              (c) => c.id === suggestion.lastCategoryId
+            ) ||
+            incomeDropdownCategories.find(
+              (c) =>
+                suggestion.lastCategoryName &&
+                c.name.toLowerCase() ===
+                  suggestion.lastCategoryName.toLowerCase()
+            );
+          if (matchedIncomeCat) {
+            setIncomeCategory(matchedIncomeCat.id);
+            if (
+              suggestion.lastSubcategory &&
+              matchedIncomeCat.subcategories?.some(
+                (s) => s.name === suggestion.lastSubcategory
+              )
+            ) {
+              setIncomeSubcategory(suggestion.lastSubcategory);
+            }
           }
         }
+      } else if (activeTarget.kind === "transfer") {
+        setTransferDescription(suggestion.description);
       }
 
-      updatedItems[idx] = {
-        ...currentItem,
-        description: suggestion.description,
-        categoryId: resolvedCatId,
-        subcategory: resolvedSubcat,
-      };
-      setExpenseItems(updatedItems);
-    } else if (activeTarget.kind === "income") {
-      setIncomeDescription(suggestion.description);
-      if (!incomeCategory) {
-        const matchedIncomeCat =
-          incomeDropdownCategories.find(
-            (c) => c.id === suggestion.lastCategoryId
-          ) ||
-          incomeDropdownCategories.find(
-            (c) =>
-              suggestion.lastCategoryName &&
-              c.name.toLowerCase() ===
-                suggestion.lastCategoryName.toLowerCase()
-          );
-        if (matchedIncomeCat) {
-          setIncomeCategory(matchedIncomeCat.id);
-          if (
-            suggestion.lastSubcategory &&
-            matchedIncomeCat.subcategories?.some(
-              (s) => s.name === suggestion.lastSubcategory
-            )
-          ) {
-            setIncomeSubcategory(suggestion.lastSubcategory);
-          }
-        }
-      }
-    } else if (activeTarget.kind === "transfer") {
-      setTransferDescription(suggestion.description);
-    }
-
-    setDropdownOpen(false);
-  };
+      setDropdownOpen(false);
+    },
+    [
+      activeTarget,
+      expenseCategoriesForDropdown,
+      incomeCategory,
+      incomeDropdownCategories,
+    ]
+  );
 
   const handleDescriptionFocus = (
     el: HTMLTextAreaElement,
@@ -657,14 +763,19 @@ export function AddTransactionDialog({
     activeElementRef.current = el;
     setActiveTarget(target);
     setDropdownOpen(true);
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       updateDropdownPosition();
-    }, 0);
+    });
   };
 
   const handleDescriptionKeyDown = (
     e: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
+    if (e.key === "Tab") {
+      setDropdownOpen(false);
+      return;
+    }
+
     if (!dropdownOpen || filteredSuggestions.length === 0) return;
 
     if (e.key === "ArrowDown") {
@@ -685,6 +796,7 @@ export function AddTransactionDialog({
       }
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       setDropdownOpen(false);
     }
   };
@@ -1017,9 +1129,6 @@ export function AddTransactionDialog({
                                     index,
                                   })
                                 }
-                                onBlur={() => {
-                                  setTimeout(() => setDropdownOpen(false), 150);
-                                }}
                                 onKeyDown={handleDescriptionKeyDown}
                                 onChange={(e) => {
                                   activeElementRef.current = e.currentTarget;
@@ -1224,9 +1333,6 @@ export function AddTransactionDialog({
                             kind: "income",
                           })
                         }
-                        onBlur={() => {
-                          setTimeout(() => setDropdownOpen(false), 150);
-                        }}
                         onKeyDown={handleDescriptionKeyDown}
                         onChange={(e) => {
                           activeElementRef.current = e.currentTarget;
@@ -1326,9 +1432,6 @@ export function AddTransactionDialog({
                             kind: "transfer",
                           })
                         }
-                        onBlur={() => {
-                          setTimeout(() => setDropdownOpen(false), 150);
-                        }}
                         onKeyDown={handleDescriptionKeyDown}
                         onChange={(e) => {
                           activeElementRef.current = e.currentTarget;
@@ -1424,21 +1527,35 @@ export function AddTransactionDialog({
             dropdownCoords &&
             filteredSuggestions.length > 0 && (
               <div
+                ref={dropdownMenuRef}
                 style={{
-                  top: dropdownCoords.top,
+                  ...(dropdownCoords.top !== undefined
+                    ? { top: dropdownCoords.top }
+                    : { bottom: dropdownCoords.bottom }),
                   left: dropdownCoords.left,
                   width: dropdownCoords.width,
+                  maxHeight: dropdownCoords.maxHeight,
                 }}
-                className="absolute z-[120] max-h-56 overflow-y-auto rounded-lg border bg-popover text-popover-foreground shadow-lg ring-1 ring-border"
+                onPointerDown={(e) => {
+                  // Prevent Radix Dialog dismissable layer from interfering
+                  e.stopPropagation();
+                }}
+                className="pointer-events-auto absolute z-[130] flex flex-col overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl ring-1 ring-border"
               >
-                <div className="flex items-center justify-between border-b bg-muted/30 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="flex flex-shrink-0 items-center justify-between border-b bg-muted/40 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground select-none">
                   <span className="inline-flex items-center gap-1">
                     <History className="h-3 w-3 text-primary" />
                     Saved Descriptions
                   </span>
-                  <span>{filteredSuggestions.length} match{filteredSuggestions.length === 1 ? "" : "es"}</span>
+                  <span>
+                    {filteredSuggestions.length} match
+                    {filteredSuggestions.length === 1 ? "" : "es"}
+                  </span>
                 </div>
-                <ul role="listbox" className="divide-y divide-border/50 py-1">
+                <div
+                  role="listbox"
+                  className="overflow-y-auto divide-y divide-border/50 py-1"
+                >
                   {filteredSuggestions.map((suggestion, sIdx) => {
                     const isHighlighted = sIdx === highlightedIndex;
                     const categoryHint = [
@@ -1449,18 +1566,26 @@ export function AddTransactionDialog({
                       .join(" • ");
 
                     return (
-                      <li
+                      <button
                         key={suggestion.normalized}
+                        ref={(el) => {
+                          optionButtonRefs.current[sIdx] = el;
+                        }}
+                        type="button"
                         role="option"
                         aria-selected={isHighlighted}
                         onMouseDown={(e) => {
-                          // Prevent input blur before selection completes
+                          // Prevent textarea blur on desktop mouse click
                           e.preventDefault();
+                        }}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
                           applySuggestion(suggestion);
                         }}
                         onMouseEnter={() => setHighlightedIndex(sIdx)}
                         className={cn(
-                          "flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-xs transition-colors",
+                          "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors focus:outline-none",
                           isHighlighted
                             ? "bg-primary/10 text-primary font-medium"
                             : "hover:bg-muted/60 text-foreground"
@@ -1474,10 +1599,10 @@ export function AddTransactionDialog({
                             {categoryHint}
                           </span>
                         )}
-                      </li>
+                      </button>
                     );
                   })}
-                </ul>
+                </div>
               </div>
             )}
         </div>
