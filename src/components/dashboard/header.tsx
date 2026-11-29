@@ -15,6 +15,7 @@ import {
   HandCoins,
   LogOut,
   Lock,
+  Fingerprint,
   Menu,
 } from "lucide-react";
 import {
@@ -43,6 +44,10 @@ import {
   isBiometricEnrolledForEmail,
   lockBiometricSession,
 } from "@/lib/biometric-lock";
+import {
+  BiometricSetupDialog,
+  useAutoBiometricSetupPrompt,
+} from "@/components/dashboard/biometric-setup-dialog";
 
 const menuItems = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -73,6 +78,7 @@ export function Header() {
   const [clientLoaded, setClientLoaded] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [biometricEnrolled, setBiometricEnrolled] = useState(false);
+  const { promptOpen, setPromptOpen } = useAutoBiometricSetupPrompt();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -86,7 +92,7 @@ export function Header() {
     } else {
       setBiometricEnrolled(false);
     }
-  }, [clientLoaded, user?.email, pathname]);
+  }, [clientLoaded, user?.email, pathname, promptOpen]);
 
   const getInitials = (name: string | null | undefined) => {
     if (!name) return "U";
@@ -198,6 +204,35 @@ export function Header() {
         </div>
 
         <div className="flex items-center gap-2 flex-shrink-0">
+          {biometricEnrolled ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                lockBiometricSession(pathname);
+                router.replace("/");
+              }}
+              title="Lock session (requires Fingerprint / Face ID to unlock)"
+              className="h-8 gap-1.5 px-2.5 text-xs font-medium border-primary/30 text-primary hover:bg-primary/10"
+            >
+              <Fingerprint className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Lock</span>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPromptOpen(true)}
+              title="Enable Fingerprint / Face ID Authentication"
+              className="h-8 gap-1.5 px-2.5 text-xs font-medium"
+            >
+              <Fingerprint className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">Enable Biometrics</span>
+            </Button>
+          )}
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -221,7 +256,7 @@ export function Header() {
                 </span>
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48">
+            <DropdownMenuContent align="end" className="w-52">
               <DropdownMenuLabel className="max-w-[200px] truncate">
                 {user?.displayName || "My Account"}
               </DropdownMenuLabel>
@@ -232,7 +267,7 @@ export function Header() {
                   <span>Profile &amp; Biometrics</span>
                 </DropdownMenuItem>
               </Link>
-              {biometricEnrolled && (
+              {biometricEnrolled ? (
                 <DropdownMenuItem
                   onClick={() => {
                     lockBiometricSession(pathname);
@@ -241,7 +276,15 @@ export function Header() {
                   className="cursor-pointer"
                 >
                   <Lock className="mr-2 h-4 w-4 text-primary" />
-                  <span>Lock Session</span>
+                  <span>Lock Session (Biometric)</span>
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem
+                  onClick={() => setPromptOpen(true)}
+                  className="cursor-pointer"
+                >
+                  <Fingerprint className="mr-2 h-4 w-4 text-primary" />
+                  <span>Enable Fingerprint / Face ID</span>
                 </DropdownMenuItem>
               )}
               <DropdownMenuSeparator />
@@ -256,6 +299,16 @@ export function Header() {
           </DropdownMenu>
         </div>
       </div>
+
+      <BiometricSetupDialog
+        open={promptOpen}
+        onOpenChange={setPromptOpen}
+        onEnrolled={() => {
+          if (user?.email) {
+            setBiometricEnrolled(isBiometricEnrolledForEmail(user.email));
+          }
+        }}
+      />
     </header>
   );
 }

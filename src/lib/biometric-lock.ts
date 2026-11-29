@@ -6,6 +6,11 @@ export interface BiometricEnrollmentRecord {
   displayName: string;
   credentialId: string; // base64url encoded
   enrolledAt: number;
+  encryptedVault?: {
+    ciphertext: string;
+    iv: string;
+    salt: string;
+  };
 }
 
 const REMEMBERED_EMAIL_KEY = "rupeeflow_remembered_email";
@@ -13,13 +18,52 @@ const REMEMBER_PREF_KEY = "rupeeflow_remember_email_enabled";
 const BIOMETRIC_ENROLLMENTS_KEY = "rupeeflow_biometric_enrollments_v1";
 const BIOMETRIC_LOCK_STATE_KEY = "rupeeflow_biometric_locked";
 const BIOMETRIC_UNLOCKED_SESSION_KEY = "rupeeflow_biometric_session_unlocked";
+const BIOMETRIC_PROMPT_DISMISSED_KEY = "rupeeflow_biometric_prompt_dismissed";
 const LAST_ACTIVE_TIMESTAMP_KEY = "rupeeflow_last_active_ts";
 const BACKGROUND_HIDDEN_TIMESTAMP_KEY = "rupeeflow_bg_hidden_ts";
 const RETURN_PATH_KEY = "rupeeflow_lock_return_path";
 
-// Thresholds from specification: 2+ minutes in background or 30 minutes of inactivity
+// Thresholds: 2+ minutes in background or 30 minutes of inactivity
 export const BACKGROUND_LOCK_THRESHOLD_MS = 2 * 60 * 1000;
 export const INACTIVITY_LOCK_THRESHOLD_MS = 30 * 60 * 1000;
+
+// Ephemeral in-memory password handoff (never persisted in plaintext; auto-expires in 2 minutes)
+let ephemeralLoginSecret: {
+  email: string;
+  secret: string;
+  expiresAt: number;
+} | null = null;
+
+export function setEphemeralLoginSecret(email: string, secret: string): void {
+  ephemeralLoginSecret = {
+    email: email.trim().toLowerCase(),
+    secret,
+    expiresAt: Date.now() + 2 * 60 * 1000,
+  };
+}
+
+export function consumeEphemeralLoginSecret(email: string): string | null {
+  if (!ephemeralLoginSecret) return null;
+  if (Date.now() > ephemeralLoginSecret.expiresAt) {
+    ephemeralLoginSecret = null;
+    return null;
+  }
+  if (ephemeralLoginSecret.email !== email.trim().toLowerCase()) {
+    return null;
+  }
+  const secret = ephemeralLoginSecret.secret;
+  ephemeralLoginSecret = null;
+  return secret;
+}
+
+export function hasEphemeralLoginSecret(email: string | null | undefined): boolean {
+  if (!email || !ephemeralLoginSecret) return false;
+  if (Date.now() > ephemeralLoginSecret.expiresAt) {
+    ephemeralLoginSecret = null;
+    return false;
+  }
+  return ephemeralLoginSecret.email === email.trim().toLowerCase();
+}
 
 function bufferToBase64Url(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -40,6 +84,72 @@ function base64UrlToBuffer(base64url: string): ArrayBuffer {
     bytes[i] = raw.charCodeAt(i);
   }
   return buffer;
+}
+
+async function deriveVaultKey(
+  credentialId: string,
+  email: string,
+  saltBuffer: ArrayBuffer
+): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    "raw",
+    enc.encode(`${credentialId}::${email.trim().toLowerCase()}::rupeeflow_v1`),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"]
+  );
+
+  return window.crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: saltBuffer,
+      iterations: 100000,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptSecretForCredential(
+  secret: string,
+  credentialId: string,
+  email: string
+): Promise<{ ciphertext: string; iv: string; salt: string }> {
+  const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const key = await deriveVaultKey(credentialId, email, salt.buffer);
+  const encoded = new TextEncoder().encode(secret);
+  const encrypted = await window.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    key,
+    encoded
+  );
+  return {
+    ciphertext: bufferToBase64Url(encrypted),
+    iv: bufferToBase64Url(iv.buffer),
+    salt: bufferToBase64Url(salt.buffer),
+  };
+}
+
+async function decryptSecretForCredential(
+  vault: { ciphertext: string; iv: string; salt: string },
+  credentialId: string,
+  email: string
+): Promise<string> {
+  const saltBuffer = base64UrlToBuffer(vault.salt);
+  const ivBuffer = base64UrlToBuffer(vault.iv);
+  const cipherBuffer = base64UrlToBuffer(vault.ciphertext);
+  const key = await deriveVaultKey(credentialId, email, saltBuffer);
+  const decrypted = await window.crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: new Uint8Array(ivBuffer) },
+    key,
+    cipherBuffer
+  );
+  return new TextDecoder().decode(decrypted);
 }
 
 export function getRememberEmailPreference(): boolean {
@@ -88,7 +198,9 @@ function getEnrollmentsMap(): Record<string, BiometricEnrollmentRecord> {
   }
 }
 
-function saveEnrollmentsMap(map: Record<string, BiometricEnrollmentRecord>): void {
+function saveEnrollmentsMap(
+  map: Record<string, BiometricEnrollmentRecord>
+): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BIOMETRIC_ENROLLMENTS_KEY, JSON.stringify(map));
 }
@@ -102,10 +214,48 @@ export function getBiometricEnrollmentForEmail(
   return map[normalized] || null;
 }
 
+export function getPrimaryBiometricEnrollment(): BiometricEnrollmentRecord | null {
+  const remembered = getRememberedEmail();
+  if (remembered) {
+    const byRemembered = getBiometricEnrollmentForEmail(remembered);
+    if (byRemembered) return byRemembered;
+  }
+  const map = getEnrollmentsMap();
+  const records = Object.values(map).sort(
+    (a, b) => (b.enrolledAt || 0) - (a.enrolledAt || 0)
+  );
+  return records[0] || null;
+}
+
 export function isBiometricEnrolledForEmail(
   email: string | null | undefined
 ): boolean {
   return !!getBiometricEnrollmentForEmail(email);
+}
+
+export async function syncBiometricVaultOnPasswordLogin(
+  email: string,
+  passwordSecret: string
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  const normalized = email.trim().toLowerCase();
+  const map = getEnrollmentsMap();
+  const existing = map[normalized];
+  if (!existing) return;
+  try {
+    const encryptedVault = await encryptSecretForCredential(
+      passwordSecret,
+      existing.credentialId,
+      normalized
+    );
+    map[normalized] = {
+      ...existing,
+      encryptedVault,
+    };
+    saveEnrollmentsMap(map);
+  } catch {
+    // Ignore vault sync failures
+  }
 }
 
 export async function isPlatformBiometricSupported(): Promise<boolean> {
@@ -128,6 +278,7 @@ export async function enrollBiometricForUser(params: {
   uid: string;
   email: string;
   displayName?: string | null;
+  passwordSecret?: string | null;
 }): Promise<BiometricEnrollmentRecord> {
   if (typeof window === "undefined" || !navigator.credentials) {
     throw new Error("WebAuthn is not supported in this browser.");
@@ -135,7 +286,9 @@ export async function enrollBiometricForUser(params: {
 
   const normalizedEmail = params.email.trim().toLowerCase();
   const displayName =
-    params.displayName?.trim() || normalizedEmail.split("@")[0] || "RupeeFlow User";
+    params.displayName?.trim() ||
+    normalizedEmail.split("@")[0] ||
+    "RupeeFlow User";
 
   const challenge = new Uint8Array(32);
   window.crypto.getRandomValues(challenge);
@@ -174,17 +327,36 @@ export async function enrollBiometricForUser(params: {
     throw new Error("Biometric enrollment was cancelled.");
   }
 
+  const credentialId = bufferToBase64Url(credential.rawId);
+  const secretToEncrypt =
+    params.passwordSecret || consumeEphemeralLoginSecret(normalizedEmail);
+
+  let encryptedVault: BiometricEnrollmentRecord["encryptedVault"] | undefined;
+  if (secretToEncrypt) {
+    try {
+      encryptedVault = await encryptSecretForCredential(
+        secretToEncrypt,
+        credentialId,
+        normalizedEmail
+      );
+    } catch {
+      encryptedVault = undefined;
+    }
+  }
+
   const record: BiometricEnrollmentRecord = {
     email: normalizedEmail,
     uid: params.uid,
     displayName,
-    credentialId: bufferToBase64Url(credential.rawId),
+    credentialId,
     enrolledAt: Date.now(),
+    encryptedVault,
   };
 
   const map = getEnrollmentsMap();
   map[normalizedEmail] = record;
   saveEnrollmentsMap(map);
+  setRememberedEmail(normalizedEmail);
   markBiometricSessionUnlocked();
 
   return record;
@@ -235,6 +407,61 @@ export async function verifyBiometricForEmail(email: string): Promise<boolean> {
   return true;
 }
 
+export async function verifyBiometricAndGetCredentials(email: string): Promise<{
+  verified: boolean;
+  email: string;
+  decryptedPassword: string | null;
+}> {
+  const normalized = email.trim().toLowerCase();
+  const record = getBiometricEnrollmentForEmail(normalized);
+  if (!record) {
+    throw new Error(
+      "Fingerprint / Face ID is not yet set up for this account on this device."
+    );
+  }
+
+  const verified = await verifyBiometricForEmail(normalized);
+  if (!verified) {
+    return { verified: false, email: normalized, decryptedPassword: null };
+  }
+
+  let decryptedPassword: string | null = null;
+  if (record.encryptedVault) {
+    try {
+      decryptedPassword = await decryptSecretForCredential(
+        record.encryptedVault,
+        record.credentialId,
+        normalized
+      );
+    } catch {
+      decryptedPassword = null;
+    }
+  }
+
+  return {
+    verified: true,
+    email: normalized,
+    decryptedPassword,
+  };
+}
+
+export function isBiometricSetupPromptDismissed(email: string): boolean {
+  if (typeof window === "undefined") return false;
+  return (
+    window.sessionStorage.getItem(
+      `${BIOMETRIC_PROMPT_DISMISSED_KEY}_${email.trim().toLowerCase()}`
+    ) === "true"
+  );
+}
+
+export function dismissBiometricSetupPrompt(email: string): void {
+  if (typeof window === "undefined") return;
+  window.sessionStorage.setItem(
+    `${BIOMETRIC_PROMPT_DISMISSED_KEY}_${email.trim().toLowerCase()}`,
+    "true"
+  );
+}
+
 export function lockBiometricSession(returnPath?: string): void {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(BIOMETRIC_LOCK_STATE_KEY, "true");
@@ -270,14 +497,12 @@ export function isBiometricSessionLocked(
     window.localStorage.getItem(BIOMETRIC_LOCK_STATE_KEY) === "true";
   if (explicitLock) return true;
 
-  // If browser tab/app was freshly opened in a new session, require biometric unlock
   const unlockedInThisSession =
     window.sessionStorage.getItem(BIOMETRIC_UNLOCKED_SESSION_KEY) === "true";
   if (!unlockedInThisSession) {
     return true;
   }
 
-  // Check if inactivity exceeded 30 minutes
   const lastActiveRaw = window.localStorage.getItem(LAST_ACTIVE_TIMESTAMP_KEY);
   if (lastActiveRaw) {
     const elapsed = Date.now() - Number(lastActiveRaw);
