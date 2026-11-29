@@ -102,6 +102,32 @@ interface DescriptionSuggestion {
   types: Set<string>;
 }
 
+const parseActiveCommaSegment = (rawValue: string) => {
+  const lastCommaIdx = rawValue.lastIndexOf(",");
+  if (lastCommaIdx === -1) {
+    return {
+      hasComma: false,
+      prefix: "",
+      activeToken: rawValue.trim(),
+      existingTokens: new Set<string>(),
+    };
+  }
+  const beforeComma = rawValue.slice(0, lastCommaIdx);
+  const afterComma = rawValue.slice(lastCommaIdx + 1);
+  const existingTokens = new Set(
+    beforeComma
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  return {
+    hasComma: true,
+    prefix: `${beforeComma.trimEnd()}, `,
+    activeToken: afterComma.trim(),
+    existingTokens,
+  };
+};
+
 type ActiveFieldTarget =
   | { kind: "expense"; index: number }
   | { kind: "income" }
@@ -226,9 +252,68 @@ export function AddTransactionDialog({
   const effectiveTransactions = passedTransactions ?? fallbackTransactions;
   const effectiveLoans = passedLoans ?? [];
 
-  // Aggregate all unique descriptions ever typed across main transactions, split sub-entries, and loans
+  // Aggregate all unique descriptions (both full phrases and comma-separated items) across transactions, split items, and loans
   const allDescriptionSuggestions = useMemo(() => {
     const map = new Map<string, DescriptionSuggestion>();
+
+    const recordSingleEntry = (params: {
+      text: string;
+      time: number;
+      type: string;
+      categoryId?: string;
+      categoryName?: string;
+      subcategory?: string;
+    }) => {
+      const cleaned = params.text.trim();
+      if (!cleaned) return;
+      const normalized = cleaned.toLowerCase();
+
+      const resolvedCategoryName =
+        params.categoryName ||
+        (params.categoryId
+          ? categories.find((c) => c.id === params.categoryId)?.name
+          : undefined);
+
+      const existing = map.get(normalized);
+      if (!existing) {
+        map.set(normalized, {
+          description: cleaned,
+          normalized,
+          count: 1,
+          lastUsedTime: params.time,
+          lastCategoryId: params.categoryId || undefined,
+          lastCategoryName: resolvedCategoryName || undefined,
+          lastSubcategory: params.subcategory || undefined,
+          types: new Set([params.type]),
+        });
+      } else {
+        existing.count += 1;
+        existing.types.add(params.type);
+        if (params.time >= existing.lastUsedTime) {
+          existing.description = cleaned;
+          existing.lastUsedTime = params.time;
+          if (params.categoryId || resolvedCategoryName) {
+            existing.lastCategoryId =
+              params.categoryId || existing.lastCategoryId;
+            existing.lastCategoryName =
+              resolvedCategoryName || existing.lastCategoryName;
+          }
+          if (params.subcategory) {
+            existing.lastSubcategory = params.subcategory;
+          }
+        } else {
+          if (!existing.lastCategoryId && params.categoryId) {
+            existing.lastCategoryId = params.categoryId;
+          }
+          if (!existing.lastCategoryName && resolvedCategoryName) {
+            existing.lastCategoryName = resolvedCategoryName;
+          }
+          if (!existing.lastSubcategory && params.subcategory) {
+            existing.lastSubcategory = params.subcategory;
+          }
+        }
+      }
+    };
 
     const recordDescription = (params: {
       rawText?: string | null;
@@ -240,46 +325,35 @@ export function AddTransactionDialog({
     }) => {
       const text = (params.rawText || "").trim();
       if (!text) return;
-      const normalized = text.toLowerCase();
       const time = params.dateStr ? new Date(params.dateStr).getTime() || 0 : 0;
 
-      const existing = map.get(normalized);
-      if (!existing) {
-        map.set(normalized, {
-          description: text,
-          normalized,
-          count: 1,
-          lastUsedTime: time,
-          lastCategoryId: params.categoryId || undefined,
-          lastCategoryName: params.categoryName || undefined,
-          lastSubcategory: params.subcategory || undefined,
-          types: new Set([params.type]),
-        });
-      } else {
-        existing.count += 1;
-        existing.types.add(params.type);
-        if (time >= existing.lastUsedTime) {
-          existing.description = text;
-          existing.lastUsedTime = time;
-          if (params.categoryId || params.categoryName) {
-            existing.lastCategoryId =
-              params.categoryId || existing.lastCategoryId;
-            existing.lastCategoryName =
-              params.categoryName || existing.lastCategoryName;
-          }
-          if (params.subcategory) {
-            existing.lastSubcategory = params.subcategory;
-          }
-        } else {
-          if (!existing.lastCategoryId && params.categoryId) {
-            existing.lastCategoryId = params.categoryId;
-          }
-          if (!existing.lastCategoryName && params.categoryName) {
-            existing.lastCategoryName = params.categoryName;
-          }
-          if (!existing.lastSubcategory && params.subcategory) {
-            existing.lastSubcategory = params.subcategory;
-          }
+      // Record full description
+      recordSingleEntry({
+        text,
+        time,
+        type: params.type,
+        categoryId: params.categoryId,
+        categoryName: params.categoryName,
+        subcategory: params.subcategory,
+      });
+
+      // Also index each individual comma-separated item (e.g. "Kayam, Thumara" -> "Kayam" & "Thumara")
+      if (text.includes(",")) {
+        const parts = text
+          .split(",")
+          .map((p) => p.trim())
+          .filter(Boolean);
+        if (parts.length > 1) {
+          parts.forEach((part) => {
+            recordSingleEntry({
+              text: part,
+              time,
+              type: params.type,
+              categoryId: params.categoryId,
+              categoryName: params.categoryName,
+              subcategory: params.subcategory,
+            });
+          });
         }
       }
     };
@@ -323,7 +397,7 @@ export function AddTransactionDialog({
     });
 
     return Array.from(map.values());
-  }, [effectiveTransactions, effectiveLoans]);
+  }, [effectiveTransactions, effectiveLoans, categories]);
 
   const currentActiveQuery = useMemo(() => {
     if (!activeTarget) return "";
@@ -336,42 +410,112 @@ export function AddTransactionDialog({
     return transferDescription;
   }, [activeTarget, expenseItems, incomeDescription, transferDescription]);
 
+  const activeRowCategoryContext = useMemo(() => {
+    if (!activeTarget) return { categoryId: "", categoryName: "", subcategory: "" };
+    if (activeTarget.kind === "expense") {
+      const row = expenseItems[activeTarget.index];
+      const catId = row?.categoryId || "";
+      const catName =
+        categories.find((c) => c.id === catId)?.name?.toLowerCase() || "";
+      return {
+        categoryId: catId,
+        categoryName: catName,
+        subcategory: (row?.subcategory || "").toLowerCase(),
+      };
+    }
+    if (activeTarget.kind === "income") {
+      const catId = incomeCategory || "";
+      const catName =
+        categories.find((c) => c.id === catId)?.name?.toLowerCase() || "";
+      return {
+        categoryId: catId,
+        categoryName: catName,
+        subcategory: (incomeSubcategory || "").toLowerCase(),
+      };
+    }
+    return { categoryId: "", categoryName: "", subcategory: "" };
+  }, [activeTarget, expenseItems, incomeCategory, incomeSubcategory, categories]);
+
+  const activeSegmentInfo = useMemo(
+    () => parseActiveCommaSegment(currentActiveQuery),
+    [currentActiveQuery]
+  );
+
   const filteredSuggestions = useMemo(() => {
     if (!activeTarget) return [];
-    const queryText = currentActiveQuery.trim().toLowerCase();
+    const { hasComma, activeToken, existingTokens } = activeSegmentInfo;
+    const queryText = activeToken.toLowerCase();
 
     if (!queryText) return [];
 
-    const matches = allDescriptionSuggestions.filter((item) =>
-      item.normalized.includes(queryText)
-    );
+    const matches = allDescriptionSuggestions.filter((item) => {
+      if (!item.normalized.includes(queryText)) return false;
+      // When typing after a comma, suggest individual items (skip multi-item phrases & already-typed items)
+      if (hasComma) {
+        if (item.description.includes(",")) return false;
+        if (existingTokens.has(item.normalized)) return false;
+      }
+      return true;
+    });
 
     if (
       matches.length === 1 &&
       matches[0].normalized === queryText &&
-      matches[0].description === currentActiveQuery.trim()
+      matches[0].description === activeToken
     ) {
       return [];
     }
 
     const activeType = activeTarget.kind;
+    const { categoryId: rowCatId, categoryName: rowCatName, subcategory: rowSubcat } =
+      activeRowCategoryContext;
 
     return matches
       .sort((a, b) => {
+        // 1. Exact prefix match on the active segment first
         const aStarts = a.normalized.startsWith(queryText) ? 1 : 0;
         const bStarts = b.normalized.startsWith(queryText) ? 1 : 0;
         if (aStarts !== bStarts) return bStarts - aStarts;
 
+        // 2. If row already has a Sub-category selected, boost matching sub-category items
+        if (rowSubcat) {
+          const aSameSub = (a.lastSubcategory || "").toLowerCase() === rowSubcat ? 1 : 0;
+          const bSameSub = (b.lastSubcategory || "").toLowerCase() === rowSubcat ? 1 : 0;
+          if (aSameSub !== bSameSub) return bSameSub - aSameSub;
+        }
+
+        // 3. If row already has a Category selected, boost matching category items
+        if (rowCatId || rowCatName) {
+          const aSameCat =
+            (rowCatId && a.lastCategoryId === rowCatId) ||
+            (rowCatName && (a.lastCategoryName || "").toLowerCase() === rowCatName)
+              ? 1
+              : 0;
+          const bSameCat =
+            (rowCatId && b.lastCategoryId === rowCatId) ||
+            (rowCatName && (b.lastCategoryName || "").toLowerCase() === rowCatName)
+              ? 1
+              : 0;
+          if (aSameCat !== bSameCat) return bSameCat - aSameCat;
+        }
+
+        // 4. Prioritize descriptions used in the current transaction tab type
         const aSameType = a.types.has(activeType) ? 1 : 0;
         const bSameType = b.types.has(activeType) ? 1 : 0;
         if (aSameType !== bSameType) return bSameType - aSameType;
 
+        // 5. Frequency of use, then most recently used
         if (a.count !== b.count) return b.count - a.count;
 
         return b.lastUsedTime - a.lastUsedTime;
       })
       .slice(0, 10);
-  }, [activeTarget, currentActiveQuery, allDescriptionSuggestions]);
+  }, [
+    activeTarget,
+    activeSegmentInfo,
+    allDescriptionSuggestions,
+    activeRowCategoryContext,
+  ]);
 
   const updateDropdownPosition = useCallback(() => {
     if (!activeElementRef.current || !dialogContainerRef.current) return;
@@ -381,18 +525,18 @@ export function AddTransactionDialog({
 
     const spaceBelow = viewportHeight - inputRect.bottom - 16;
     const spaceAbove = inputRect.top - 16;
-    const preferredHeight = 230;
+    const preferredHeight = 260;
 
     // Flip upward if space below is tight and space above is larger
     const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
     const maxHeight = Math.max(
-      120,
+      140,
       Math.min(preferredHeight, openUpward ? spaceAbove - 8 : spaceBelow - 8)
     );
 
     const width = Math.min(
-      Math.max(inputRect.width, 280),
-      Math.max(containerRect.width - 8, 260)
+      Math.max(inputRect.width, 320),
+      Math.max(containerRect.width - 8, 280)
     );
     let left = inputRect.left - containerRect.left;
     if (left + width > containerRect.width) {
@@ -674,6 +818,13 @@ export function AddTransactionDialog({
     (suggestion: DescriptionSuggestion) => {
       if (!activeTarget) return;
 
+      const buildUpdatedValue = (currentRaw: string) => {
+        const { hasComma, prefix } = parseActiveCommaSegment(currentRaw);
+        return hasComma
+          ? `${prefix}${suggestion.description}`
+          : suggestion.description;
+      };
+
       if (activeTarget.kind === "expense") {
         const idx = activeTarget.index;
         setExpenseItems((prev) => {
@@ -711,14 +862,14 @@ export function AddTransactionDialog({
 
           updatedItems[idx] = {
             ...currentItem,
-            description: suggestion.description,
+            description: buildUpdatedValue(currentItem.description),
             categoryId: resolvedCatId,
             subcategory: resolvedSubcat,
           };
           return updatedItems;
         });
       } else if (activeTarget.kind === "income") {
-        setIncomeDescription(suggestion.description);
+        setIncomeDescription((prev) => buildUpdatedValue(prev));
         if (!incomeCategory) {
           const matchedIncomeCat =
             incomeDropdownCategories.find(
@@ -743,7 +894,7 @@ export function AddTransactionDialog({
           }
         }
       } else if (activeTarget.kind === "transfer") {
-        setTransferDescription(suggestion.description);
+        setTransferDescription((prev) => buildUpdatedValue(prev));
       }
 
       setDropdownOpen(false);
@@ -1545,7 +1696,9 @@ export function AddTransactionDialog({
                 <div className="flex flex-shrink-0 items-center justify-between border-b bg-muted/40 px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground select-none">
                   <span className="inline-flex items-center gap-1">
                     <History className="h-3 w-3 text-primary" />
-                    Saved Descriptions
+                    {activeSegmentInfo.hasComma
+                      ? "Next Item Suggestions"
+                      : "Saved Descriptions"}
                   </span>
                   <span>
                     {filteredSuggestions.length} match
@@ -1558,12 +1711,8 @@ export function AddTransactionDialog({
                 >
                   {filteredSuggestions.map((suggestion, sIdx) => {
                     const isHighlighted = sIdx === highlightedIndex;
-                    const categoryHint = [
-                      suggestion.lastCategoryName,
-                      suggestion.lastSubcategory,
-                    ]
-                      .filter(Boolean)
-                      .join(" • ");
+                    const hasCategory = !!suggestion.lastCategoryName;
+                    const hasSubcategory = !!suggestion.lastSubcategory;
 
                     return (
                       <button
@@ -1585,18 +1734,30 @@ export function AddTransactionDialog({
                         }}
                         onMouseEnter={() => setHighlightedIndex(sIdx)}
                         className={cn(
-                          "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors focus:outline-none",
+                          "flex w-full cursor-pointer flex-col items-start gap-0.5 px-3 py-2 text-left transition-colors focus:outline-none",
                           isHighlighted
-                            ? "bg-primary/10 text-primary font-medium"
+                            ? "bg-primary/10 text-primary"
                             : "hover:bg-muted/60 text-foreground"
                         )}
                       >
-                        <span className="truncate font-medium">
+                        <span className="w-full text-xs font-medium leading-snug break-words">
                           {suggestion.description}
                         </span>
-                        {categoryHint && (
-                          <span className="flex-shrink-0 truncate max-w-[45%] text-[10px] text-muted-foreground">
-                            {categoryHint}
+                        {(hasCategory || hasSubcategory) && (
+                          <span className="w-full text-[11px] leading-tight text-muted-foreground break-words">
+                            {hasCategory && (
+                              <span>{suggestion.lastCategoryName}</span>
+                            )}
+                            {hasCategory && hasSubcategory && (
+                              <span className="mx-1 text-muted-foreground/60">
+                                /
+                              </span>
+                            )}
+                            {hasSubcategory && (
+                              <span className="font-medium text-foreground/80">
+                                {suggestion.lastSubcategory}
+                              </span>
+                            )}
                           </span>
                         )}
                       </button>
