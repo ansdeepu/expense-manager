@@ -110,16 +110,49 @@ export function usePWAInstall() {
 
 export function ServiceWorkerRegistration() {
   useEffect(() => {
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker
-        .register("/sw.js")
-        .then((registration) => {
-          registration.update().catch(() => {});
-        })
-        .catch((error) => {
-          console.error("PWA: Service Worker registration failed:", error);
-        });
-    }
+    if (!("serviceWorker" in navigator)) return;
+
+    let hasReloaded = false;
+    const hadController = !!navigator.serviceWorker.controller;
+
+    const handleControllerChange = () => {
+      if (!hadController || hasReloaded) return;
+      hasReloaded = true;
+      window.location.reload();
+    };
+
+    navigator.serviceWorker.addEventListener(
+      "controllerchange",
+      handleControllerChange
+    );
+
+    let swRegistration: globalThis.ServiceWorkerRegistration | null = null;
+
+    navigator.serviceWorker
+      .register("/sw.js")
+      .then((registration) => {
+        swRegistration = registration;
+        registration.update().catch(() => {});
+      })
+      .catch((error) => {
+        console.error("PWA: Service Worker registration failed:", error);
+      });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible" && swRegistration) {
+        swRegistration.update().catch(() => {});
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      navigator.serviceWorker.removeEventListener(
+        "controllerchange",
+        handleControllerChange
+      );
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
   }, []);
 
   return null;

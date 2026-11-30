@@ -89,6 +89,8 @@ interface ExpenseItem {
   amount: string;
   categoryId: string;
   subcategory: string;
+  categoryAutoFilled?: boolean;
+  autoFilledDescription?: string;
 }
 
 interface DescriptionSuggestion {
@@ -190,6 +192,10 @@ export function AddTransactionDialog({
   const [incomeSubcategory, setIncomeSubcategory] = useState<
     string | undefined
   >();
+  const [incomeCategoryAutoFilled, setIncomeCategoryAutoFilled] =
+    useState(false);
+  const [incomeAutoFilledDescription, setIncomeAutoFilledDescription] =
+    useState<string | undefined>();
   const [incomeAccountId, setIncomeAccountId] = useState<string | undefined>(
     primaryAccountId
   );
@@ -625,6 +631,8 @@ export function AddTransactionDialog({
     setIncomeDescription("");
     setIncomeCategory(undefined);
     setIncomeSubcategory(undefined);
+    setIncomeCategoryAutoFilled(false);
+    setIncomeAutoFilledDescription(undefined);
     setIncomeAccountId(primaryAccountId);
     setTransferAmount("");
     setTransferDescription("");
@@ -680,6 +688,8 @@ export function AddTransactionDialog({
           setIncomeDescription(transactionToEdit.description);
           setIncomeCategory(transactionToEdit.categoryId);
           setIncomeSubcategory(transactionToEdit.subcategory);
+          setIncomeCategoryAutoFilled(false);
+          setIncomeAutoFilledDescription(undefined);
           setIncomeAccountId(transactionToEdit.accountId);
         } else if (transactionToEdit.type === "transfer") {
           setTransferAmount(String(transactionToEdit.amount));
@@ -708,16 +718,42 @@ export function AddTransactionDialog({
 
   const handleExpenseItemChange = (
     index: number,
-    field: keyof ExpenseItem,
+    field: "description" | "amount" | "categoryId" | "subcategory",
     value: string
   ) => {
     setExpenseItems((prev) => {
       const next = [...prev];
-      if (!next[index]) return prev;
-      next[index] = { ...next[index], [field]: value };
+      const current = next[index];
+      if (!current) return prev;
+
+      const updated: ExpenseItem = { ...current, [field]: value };
+
       if (field === "categoryId") {
-        next[index].subcategory = "";
+        updated.subcategory = "";
+        updated.categoryAutoFilled = false;
+        updated.autoFilledDescription = undefined;
+      } else if (field === "subcategory") {
+        updated.categoryAutoFilled = false;
+        updated.autoFilledDescription = undefined;
+      } else if (field === "description" && current.categoryAutoFilled) {
+        const trimmed = value.trim();
+        const firstSegment = value.split(",")[0].trim().toLowerCase();
+        const baseDesc = current.autoFilledDescription || "";
+        const divergedFromAutoFill =
+          trimmed === "" ||
+          (baseDesc !== "" &&
+            !firstSegment.startsWith(baseDesc) &&
+            !baseDesc.startsWith(firstSegment));
+
+        if (divergedFromAutoFill) {
+          updated.categoryId = "";
+          updated.subcategory = "";
+          updated.categoryAutoFilled = false;
+          updated.autoFilledDescription = undefined;
+        }
       }
+
+      next[index] = updated;
       return next;
     });
   };
@@ -814,6 +850,47 @@ export function AddTransactionDialog({
     return categories.filter((c) => c && c.type === "income");
   }, [categories]);
 
+  const resolveSuggestionCategory = useCallback(
+    (
+      suggestion: DescriptionSuggestion,
+      dropdownCategories: Category[]
+    ): { categoryId: string; subcategory: string } => {
+      const fallbackCatName =
+        suggestion.lastCategoryName?.trim() ||
+        categories.find((c) => c.id === suggestion.lastCategoryId)?.name?.trim() ||
+        "";
+
+      const matchedCat =
+        (suggestion.lastCategoryId
+          ? dropdownCategories.find((c) => c.id === suggestion.lastCategoryId)
+          : undefined) ||
+        (fallbackCatName
+          ? dropdownCategories.find(
+              (c) =>
+                c.name.trim().toLowerCase() === fallbackCatName.toLowerCase()
+            )
+          : undefined);
+
+      if (!matchedCat) {
+        return { categoryId: "", subcategory: "" };
+      }
+
+      let matchedSubName = "";
+      if (suggestion.lastSubcategory?.trim()) {
+        const targetSub = suggestion.lastSubcategory.trim().toLowerCase();
+        const matchedSub = matchedCat.subcategories?.find(
+          (s) => s.name.trim().toLowerCase() === targetSub
+        );
+        if (matchedSub) {
+          matchedSubName = matchedSub.name;
+        }
+      }
+
+      return { categoryId: matchedCat.id, subcategory: matchedSubName };
+    },
+    [categories]
+  );
+
   const applySuggestion = useCallback(
     (suggestion: DescriptionSuggestion) => {
       if (!activeTarget) return;
@@ -831,33 +908,38 @@ export function AddTransactionDialog({
           const currentItem = prev[idx];
           if (!currentItem) return prev;
 
+          const { hasComma } = parseActiveCommaSegment(currentItem.description);
           const updatedItems = [...prev];
+          const matched = resolveSuggestionCategory(
+            suggestion,
+            expenseCategoriesForDropdown
+          );
+
           let resolvedCatId = currentItem.categoryId;
           let resolvedSubcat = currentItem.subcategory;
+          let isAutoFilled = !!currentItem.categoryAutoFilled;
+          let autoDesc = currentItem.autoFilledDescription;
 
-          if (!resolvedCatId) {
-            const matchedCat =
-              expenseCategoriesForDropdown.find(
-                (c) => c.id === suggestion.lastCategoryId
-              ) ||
-              expenseCategoriesForDropdown.find(
-                (c) =>
-                  suggestion.lastCategoryName &&
-                  c.name.toLowerCase() ===
-                    suggestion.lastCategoryName.toLowerCase()
-              );
-
-            if (matchedCat) {
-              resolvedCatId = matchedCat.id;
-              if (
-                suggestion.lastSubcategory &&
-                matchedCat.subcategories?.some(
-                  (s) => s.name === suggestion.lastSubcategory
-                )
-              ) {
-                resolvedSubcat = suggestion.lastSubcategory;
-              }
+          if (!hasComma) {
+            if (matched.categoryId) {
+              resolvedCatId = matched.categoryId;
+              resolvedSubcat = matched.subcategory;
+              isAutoFilled = true;
+              autoDesc = suggestion.description.trim().toLowerCase();
+            } else if (currentItem.categoryAutoFilled) {
+              resolvedCatId = "";
+              resolvedSubcat = "";
+              isAutoFilled = false;
+              autoDesc = undefined;
             }
+          } else if (!resolvedCatId && matched.categoryId) {
+            resolvedCatId = matched.categoryId;
+            resolvedSubcat = matched.subcategory;
+            isAutoFilled = true;
+            autoDesc = currentItem.description
+              .split(",")[0]
+              .trim()
+              .toLowerCase();
           }
 
           updatedItems[idx] = {
@@ -865,33 +947,41 @@ export function AddTransactionDialog({
             description: buildUpdatedValue(currentItem.description),
             categoryId: resolvedCatId,
             subcategory: resolvedSubcat,
+            categoryAutoFilled: isAutoFilled,
+            autoFilledDescription: autoDesc,
           };
           return updatedItems;
         });
       } else if (activeTarget.kind === "income") {
+        const { hasComma } = parseActiveCommaSegment(incomeDescription);
         setIncomeDescription((prev) => buildUpdatedValue(prev));
-        if (!incomeCategory) {
-          const matchedIncomeCat =
-            incomeDropdownCategories.find(
-              (c) => c.id === suggestion.lastCategoryId
-            ) ||
-            incomeDropdownCategories.find(
-              (c) =>
-                suggestion.lastCategoryName &&
-                c.name.toLowerCase() ===
-                  suggestion.lastCategoryName.toLowerCase()
+
+        const matched = resolveSuggestionCategory(
+          suggestion,
+          incomeDropdownCategories
+        );
+
+        if (!hasComma) {
+          if (matched.categoryId) {
+            setIncomeCategory(matched.categoryId);
+            setIncomeSubcategory(matched.subcategory || undefined);
+            setIncomeCategoryAutoFilled(true);
+            setIncomeAutoFilledDescription(
+              suggestion.description.trim().toLowerCase()
             );
-          if (matchedIncomeCat) {
-            setIncomeCategory(matchedIncomeCat.id);
-            if (
-              suggestion.lastSubcategory &&
-              matchedIncomeCat.subcategories?.some(
-                (s) => s.name === suggestion.lastSubcategory
-              )
-            ) {
-              setIncomeSubcategory(suggestion.lastSubcategory);
-            }
+          } else if (incomeCategoryAutoFilled) {
+            setIncomeCategory(undefined);
+            setIncomeSubcategory(undefined);
+            setIncomeCategoryAutoFilled(false);
+            setIncomeAutoFilledDescription(undefined);
           }
+        } else if (!incomeCategory && matched.categoryId) {
+          setIncomeCategory(matched.categoryId);
+          setIncomeSubcategory(matched.subcategory || undefined);
+          setIncomeCategoryAutoFilled(true);
+          setIncomeAutoFilledDescription(
+            incomeDescription.split(",")[0].trim().toLowerCase()
+          );
         }
       } else if (activeTarget.kind === "transfer") {
         setTransferDescription((prev) => buildUpdatedValue(prev));
@@ -903,7 +993,10 @@ export function AddTransactionDialog({
       activeTarget,
       expenseCategoriesForDropdown,
       incomeCategory,
+      incomeCategoryAutoFilled,
+      incomeDescription,
       incomeDropdownCategories,
+      resolveSuggestionCategory,
     ]
   );
 
@@ -1316,6 +1409,7 @@ export function AddTransactionDialog({
                             </div>
                             <div className="col-span-6 sm:col-span-5 md:col-span-3 space-y-1">
                               <Select
+                                key={`cat-${item.id}-${item.categoryId || "empty"}`}
                                 value={item.categoryId}
                                 onValueChange={(value) =>
                                   handleExpenseItemChange(
@@ -1342,6 +1436,7 @@ export function AddTransactionDialog({
                             </div>
                             <div className="col-span-10 sm:col-span-11 md:col-span-3 space-y-1">
                               <Select
+                                key={`sub-${item.id}-${item.categoryId || "empty"}-${item.subcategory || "empty"}`}
                                 value={item.subcategory}
                                 onValueChange={(value) =>
                                   handleExpenseItemChange(
@@ -1486,10 +1581,30 @@ export function AddTransactionDialog({
                         }
                         onKeyDown={handleDescriptionKeyDown}
                         onChange={(e) => {
+                          const nextVal = e.target.value;
                           activeElementRef.current = e.currentTarget;
                           setActiveTarget({ kind: "income" });
                           setDropdownOpen(true);
-                          setIncomeDescription(e.target.value);
+                          setIncomeDescription(nextVal);
+                          if (incomeCategoryAutoFilled) {
+                            const trimmed = nextVal.trim();
+                            const firstSegment = nextVal
+                              .split(",")[0]
+                              .trim()
+                              .toLowerCase();
+                            const baseDesc = incomeAutoFilledDescription || "";
+                            const diverged =
+                              trimmed === "" ||
+                              (baseDesc !== "" &&
+                                !firstSegment.startsWith(baseDesc) &&
+                                !baseDesc.startsWith(firstSegment));
+                            if (diverged) {
+                              setIncomeCategory(undefined);
+                              setIncomeSubcategory(undefined);
+                              setIncomeCategoryAutoFilled(false);
+                              setIncomeAutoFilledDescription(undefined);
+                            }
+                          }
                         }}
                         placeholder="Description"
                         required
@@ -1512,8 +1627,14 @@ export function AddTransactionDialog({
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <Select
-                        value={incomeCategory}
-                        onValueChange={setIncomeCategory}
+                        key={`income-cat-${incomeCategory || "empty"}`}
+                        value={incomeCategory || ""}
+                        onValueChange={(value) => {
+                          setIncomeCategory(value);
+                          setIncomeSubcategory(undefined);
+                          setIncomeCategoryAutoFilled(false);
+                          setIncomeAutoFilledDescription(undefined);
+                        }}
                       >
                         <SelectTrigger
                           id="category-income"
@@ -1535,8 +1656,13 @@ export function AddTransactionDialog({
                     </div>
                     <div className="space-y-2">
                       <Select
-                        value={incomeSubcategory}
-                        onValueChange={setIncomeSubcategory}
+                        key={`income-sub-${incomeCategory || "empty"}-${incomeSubcategory || "empty"}`}
+                        value={incomeSubcategory || ""}
+                        onValueChange={(value) => {
+                          setIncomeSubcategory(value);
+                          setIncomeCategoryAutoFilled(false);
+                          setIncomeAutoFilledDescription(undefined);
+                        }}
                         disabled={
                           !incomeCategory || incomeSubcategories.length === 0
                         }
