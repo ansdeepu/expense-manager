@@ -9,12 +9,13 @@ import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/ca
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ReportView } from "@/components/dashboard/reports/report-view";
+import { PeriodComparisonView } from "@/components/dashboard/reports/period-comparison-view";
 import { AccountInspectorDialog } from "@/components/dashboard/account-inspector-dialog";
 import { useAuthState } from "@/hooks/use-auth-state";
 import { isAfter, parseISO, format } from "date-fns";
 import { useReportDate } from "@/context/report-date-context";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight, ShieldCheck, CalendarRange } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 
@@ -271,6 +272,18 @@ export default function ReportsPage() {
                 </span>
               </TabsTrigger>
             ))}
+          <TabsTrigger
+            value="period-comparison"
+            className="flex-shrink-0 flex flex-col justify-center h-auto px-4 py-2.5 min-w-44 rounded-md border border-transparent data-[state=active]:border-primary/40 data-[state=active]:bg-background data-[state=active]:shadow-sm"
+          >
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap flex items-center gap-1.5">
+              <CalendarRange className="h-3.5 w-3.5 text-primary" />
+              Period Comparison
+            </span>
+            <span className="font-mono tabular-nums font-bold text-sm text-primary mt-0.5 whitespace-nowrap">
+              Jan – Dec {format(currentDate, "yyyy")}
+            </span>
+          </TabsTrigger>
         </TabsList>
 
         {accounts.map((account) => (
@@ -287,6 +300,16 @@ export default function ReportsPage() {
             />
           </TabsContent>
         ))}
+
+        <TabsContent value="period-comparison" className="mt-6">
+          <PeriodComparisonView
+            transactions={transactions}
+            categories={categories}
+            accounts={accounts}
+            loans={loans}
+            defaultYear={currentDate.getFullYear()}
+          />
+        </TabsContent>
       </Tabs>
 
       <AccountInspectorDialog
