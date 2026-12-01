@@ -1,4 +1,4 @@
-const CACHE_NAME = 'budget-cache-v32';
+const CACHE_NAME = 'budget-cache-v33';
 const ASSETS_TO_CACHE = [
   '/manifest.json',
   '/icon.svg'

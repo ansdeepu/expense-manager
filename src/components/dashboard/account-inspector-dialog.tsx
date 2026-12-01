@@ -1,7 +1,11 @@
 "use client";
 
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useCallback } from "react";
 import type { Account, Transaction, Category, Loan } from "@/lib/data";
+import { db } from "@/lib/firebase";
+import { addDoc, collection } from "firebase/firestore";
+import { useAuthState } from "@/hooks/use-auth-state";
+import { useToast } from "@/hooks/use-toast";
 import {
   Dialog,
   DialogContent,
@@ -25,6 +29,7 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import { AddTransactionDialog } from "@/components/dashboard/transactions/add-transaction-dialog";
 import {
   ShieldCheck,
   AlertTriangle,
@@ -39,6 +44,10 @@ import {
   FileWarning,
   TrendingDown,
   Copy,
+  Pencil,
+  ArrowRightLeft,
+  EyeOff,
+  RotateCcw,
 } from "lucide-react";
 import {
   format,
@@ -62,6 +71,8 @@ const formatCurrency = (amount: number) => {
     maximumFractionDigits: 2,
   }).format(val);
 };
+
+const DISMISSED_STORAGE_KEY = "rupeeflow_dismissed_inspector_warnings_v1";
 
 interface AccountInspectorDialogProps {
   isOpen: boolean;
@@ -93,9 +104,17 @@ interface IrregularityItem {
   severity: "error" | "warning";
   date?: string;
   account?: string;
+  accountId?: string;
   description: string;
   amount?: number;
   detail: string;
+  transaction?: Transaction;
+  topUpSuggestion?: {
+    targetAccountId: string;
+    targetAccountName: string;
+    deficitAmount: number;
+    suggestedDateIso: string;
+  };
 }
 
 export function AccountInspectorDialog({
@@ -107,10 +126,58 @@ export function AccountInspectorDialog({
   loans,
   referenceDate,
 }: AccountInspectorDialogProps) {
+  const [user] = useAuthState();
+  const { toast } = useToast();
   const [inspectMonth, setInspectMonth] = useState<Date>(
     referenceDate || new Date()
   );
   const [scanTick, setScanTick] = useState(0);
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(new Set());
+  const [showDismissed, setShowDismissed] = useState(false);
+  const [editingTransaction, setEditingTransaction] =
+    useState<Transaction | null>(null);
+  const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
+  const [isCreatingTopUp, setIsCreatingTopUp] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const saved = window.localStorage.getItem(DISMISSED_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          setDismissedIds(new Set(parsed));
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  const persistDismissed = useCallback((nextSet: Set<string>) => {
+    setDismissedIds(nextSet);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          DISMISSED_STORAGE_KEY,
+          JSON.stringify(Array.from(nextSet))
+        );
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }, []);
+
+  const handleDismissWarning = (id: string) => {
+    const next = new Set(dismissedIds);
+    next.add(id);
+    persistDismissed(next);
+  };
+
+  const handleRestoreAllWarnings = () => {
+    persistDismissed(new Set());
+    setShowDismissed(false);
+  };
 
   useEffect(() => {
     if (isOpen && referenceDate) {
@@ -118,13 +185,83 @@ export function AccountInspectorDialog({
     }
   }, [isOpen, referenceDate]);
 
+  const { cashWalletBalance, digitalWalletBalance } = useMemo(() => {
+    let cash = 0;
+    let digital = 0;
+    transactions.forEach((t) => {
+      if (!t) return;
+      const amt = Number(t.amount) || 0;
+      if (t.type === "expense") {
+        if (t.paymentMethod === "cash") cash -= amt;
+        else if (t.paymentMethod === "digital") digital -= amt;
+      } else if (t.type === "transfer") {
+        if (t.fromAccountId === "cash-wallet") cash -= amt;
+        else if (t.fromAccountId === "digital-wallet") digital -= amt;
+        if (t.toAccountId === "cash-wallet") cash += amt;
+        else if (t.toAccountId === "digital-wallet") digital += amt;
+      }
+    });
+    return { cashWalletBalance: cash, digitalWalletBalance: digital };
+  }, [transactions]);
+
+  const accountDataForEditDialog = useMemo(
+    () => [
+      { id: "cash-wallet", name: "Cash Wallet", balance: cashWalletBalance },
+      {
+        id: "digital-wallet",
+        name: "Digital Wallet",
+        balance: digitalWalletBalance,
+      },
+      ...accounts,
+    ],
+    [accounts, cashWalletBalance, digitalWalletBalance]
+  );
+
+  const primaryAccount = useMemo(
+    () => accounts.find((a) => a.isPrimary),
+    [accounts]
+  );
+
+  const handleCreateWalletTopUp = async (item: IrregularityItem) => {
+    if (!user || !db || !primaryAccount || !item.topUpSuggestion) return;
+    const { targetAccountId, targetAccountName, deficitAmount, suggestedDateIso } =
+      item.topUpSuggestion;
+    setIsCreatingTopUp(item.id);
+    try {
+      const roundedAmount = Math.ceil(Math.abs(deficitAmount));
+      await addDoc(collection(db, "transactions"), {
+        userId: user.uid,
+        date: suggestedDateIso,
+        description: "Issued",
+        amount: roundedAmount,
+        type: "transfer",
+        fromAccountId: primaryAccount.id,
+        toAccountId: targetAccountId,
+      });
+      toast({
+        title: `Issued ${formatCurrency(roundedAmount)} to ${targetAccountName}`,
+        description: `Recorded transfer from ${primaryAccount.name} to ${targetAccountName} on ${format(
+          new Date(suggestedDateIso),
+          "dd/MM/yyyy"
+        )}.`,
+      });
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "Could not record transfer",
+        description: err?.message || "Please try again.",
+      });
+    } finally {
+      setIsCreatingTopUp(null);
+    }
+  };
+
   const audit = useMemo(() => {
     void scanTick;
     const mStart = startOfMonth(inspectMonth);
     const mEnd = endOfMonth(inspectMonth);
 
     const accountMap = new Map(accounts.map((a) => [a.id, a]));
-    const primaryAccount = accounts.find((a) => a.isPrimary);
     const creditCardIds = new Set(
       accounts.filter((a) => a.type === "card").map((a) => a.id)
     );
@@ -155,7 +292,9 @@ export function AccountInspectorDialog({
     // 1. Monthly Reconciliation Audit (Primary Ecosystem + Bank Accounts)
     const monthlyAudits: MonthlyAccountAudit[] = [];
 
-    const calcPrimaryCashDelta = (t: Transaction): { inflow: number; outflow: number } => {
+    const calcPrimaryCashDelta = (
+      t: Transaction
+    ): { inflow: number; outflow: number } => {
       let inflow = 0;
       let outflow = 0;
       if (t.type === "income") {
@@ -170,7 +309,8 @@ export function AccountInspectorDialog({
         }
       } else if (t.type === "expense") {
         if (
-          (t.paymentMethod === "online" && t.accountId === primaryAccount?.id) ||
+          (t.paymentMethod === "online" &&
+            t.accountId === primaryAccount?.id) ||
           t.paymentMethod === "cash" ||
           t.paymentMethod === "digital"
         ) {
@@ -203,7 +343,6 @@ export function AccountInspectorDialog({
         }
       });
 
-      // Compute Report Inflow & Outflow for Primary Ecosystem in inspectMonth
       let repIncome = 0;
       let repExpense = 0;
       let repLoanTaken = 0;
@@ -470,12 +609,15 @@ export function AccountInspectorDialog({
           )}`,
           description: t.description || "Orphan Loan Transfer",
           amount: t.amount,
+          transaction: t,
           detail:
             "This ledger transfer references a loan entry that no longer exists in Loans. Reports exclude it from Transfers and cannot find it in Loans, causing a balance gap.",
         });
       } else {
         const { loan, lt } = matched;
-        if (Math.abs((Number(t.amount) || 0) - (Number(lt.amount) || 0)) >= 0.01) {
+        if (
+          Math.abs((Number(t.amount) || 0) - (Number(lt.amount) || 0)) >= 0.01
+        ) {
           loanSyncIssues.push({
             id: `loan-amt-${t.id}`,
             severity: "error",
@@ -483,6 +625,7 @@ export function AccountInspectorDialog({
             account: loan.personName,
             description: t.description || `Loan (${loan.personName})`,
             amount: t.amount,
+            transaction: t,
             detail: `Ledger transfer is ${formatCurrency(
               t.amount
             )}, but Loans record is ${formatCurrency(
@@ -506,6 +649,7 @@ export function AccountInspectorDialog({
             account: loan.personName,
             description: t.description || `Loan (${loan.personName})`,
             amount: t.amount,
+            transaction: t,
             detail: `Ledger date (${format(
               txDate,
               "dd/MM/yyyy"
@@ -527,6 +671,7 @@ export function AccountInspectorDialog({
             account: loan.personName,
             description: t.description || `Loan (${loan.personName})`,
             amount: t.amount,
+            transaction: t,
             detail: `Loan points to ${getAccountLabel(
               lt.accountId
             )}, but ledger transfer uses ${getAccountLabel(
@@ -573,6 +718,7 @@ export function AccountInspectorDialog({
           account: getAccountLabel(t.accountId, t.paymentMethod),
           description: t.description || "Split Expense",
           amount: t.amount,
+          transaction: t,
           detail: `Recorded total is ${formatCurrency(
             t.amount
           )}, but split items sum to ${formatCurrency(
@@ -605,6 +751,7 @@ export function AccountInspectorDialog({
           severity: "error",
           description: t.description || "Invalid Date Entry",
           amount: t.amount,
+          transaction: t,
           detail: "Transaction has an invalid or missing date.",
         });
       }
@@ -616,6 +763,7 @@ export function AccountInspectorDialog({
           account: getAccountLabel(t.accountId, t.paymentMethod),
           description: t.description || "Zero/Invalid Amount",
           amount: Number(t.amount) || 0,
+          transaction: t,
           detail: "Transaction amount is zero, negative, or invalid.",
         });
       }
@@ -628,6 +776,7 @@ export function AccountInspectorDialog({
             account: getAccountLabel(t.accountId),
             description: t.description || "Income",
             amount: t.amount,
+            transaction: t,
             detail:
               "Income references a missing or deleted bank account, so it is excluded from account balances.",
           });
@@ -644,6 +793,7 @@ export function AccountInspectorDialog({
             account: getAccountLabel(t.accountId),
             description: t.description || "Expense",
             amount: t.amount,
+            transaction: t,
             detail:
               "Online expense references a missing or deleted account, so it is not deducted from any balance.",
           });
@@ -658,6 +808,7 @@ export function AccountInspectorDialog({
             date: t.date,
             description: t.description || "Expense",
             amount: t.amount,
+            transaction: t,
             detail: `Expense has an unrecognized payment method ("${
               t.paymentMethod || "empty"
             }").`,
@@ -674,6 +825,7 @@ export function AccountInspectorDialog({
             )}`,
             description: t.description || "Transfer",
             amount: t.amount,
+            transaction: t,
             detail: "Transfer source account is missing or deleted.",
           });
         }
@@ -687,6 +839,7 @@ export function AccountInspectorDialog({
             )}`,
             description: t.description || "Transfer",
             amount: t.amount,
+            transaction: t,
             detail: "Transfer destination account is missing or deleted.",
           });
         }
@@ -704,6 +857,7 @@ export function AccountInspectorDialog({
             )}`,
             description: t.description || "Virtual Transfer",
             amount: t.amount,
+            transaction: t,
             detail:
               "Transfer involves a virtual loan party but has no loan link, so Monthly Reports skips it from both Transfers and Loans.",
           });
@@ -711,75 +865,8 @@ export function AccountInspectorDialog({
       }
     });
 
-    // 5. Negative Balance & Actual Diff Warnings
-    const balanceWarnings: IrregularityItem[] = [];
-    const chronological = [...transactions]
-      .filter((t) => t && t.date && isValid(new Date(t.date)))
-      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
-
-    const runBalances: Record<string, number> = {
-      "cash-wallet": 0,
-      "digital-wallet": 0,
-    };
-    accounts.forEach((a) => {
-      if (a.type !== "card") runBalances[a.id] = 0;
-    });
-
-    const negativeEvents: IrregularityItem[] = [];
-    chronological.forEach((t) => {
-      const amt = Number(t.amount) || 0;
-      const touched = new Set<string>();
-
-      if (t.type === "income" && t.accountId && runBalances[t.accountId] !== undefined) {
-        runBalances[t.accountId] += amt;
-        touched.add(t.accountId);
-      } else if (t.type === "expense") {
-        if (t.paymentMethod === "cash") {
-          runBalances["cash-wallet"] -= amt;
-          touched.add("cash-wallet");
-        } else if (t.paymentMethod === "digital") {
-          runBalances["digital-wallet"] -= amt;
-          touched.add("digital-wallet");
-        } else if (
-          t.paymentMethod === "online" &&
-          t.accountId &&
-          runBalances[t.accountId] !== undefined
-        ) {
-          runBalances[t.accountId] -= amt;
-          touched.add(t.accountId);
-        }
-      } else if (t.type === "transfer") {
-        if (t.fromAccountId && runBalances[t.fromAccountId] !== undefined) {
-          runBalances[t.fromAccountId] -= amt;
-          touched.add(t.fromAccountId);
-        }
-        if (t.toAccountId && runBalances[t.toAccountId] !== undefined) {
-          runBalances[t.toAccountId] += amt;
-          touched.add(t.toAccountId);
-        }
-      }
-
-      const d = new Date(t.date);
-      if (isWithinInterval(d, { start: mStart, end: mEnd })) {
-        touched.forEach((accId) => {
-          if (runBalances[accId] < -0.01) {
-            negativeEvents.push({
-              id: `neg-${t.id}-${accId}`,
-              severity: "warning",
-              date: t.date,
-              account: getAccountLabel(accId),
-              description: t.description || t.type,
-              amount: amt,
-              detail: `${getAccountLabel(
-                accId
-              )} dipped to ${formatCurrency(
-                runBalances[accId]
-              )} after this entry. Check if an inflow/transfer on the same day was entered with a later date.`,
-            });
-          }
-        });
-      }
-    });
+    // 5. End-of-Day Negative Balance & Actual Diff Warnings (eliminates false same-day mid-day order dips)
+    const rawBalanceWarnings: IrregularityItem[] = [];
 
     accounts.forEach((acc) => {
       if (acc.actualBalance === undefined || acc.actualBalance === null) return;
@@ -787,10 +874,11 @@ export function AccountInspectorDialog({
         acc.type === "card" ? (acc.limit || 0) - acc.balance : acc.balance;
       const diff = calcVal - acc.actualBalance;
       if (Math.abs(diff) >= 0.01) {
-        balanceWarnings.push({
+        rawBalanceWarnings.push({
           id: `actual-diff-${acc.id}`,
           severity: "warning",
           account: acc.name,
+          accountId: acc.id,
           description: "Actual vs Calculated Mismatch",
           amount: diff,
           detail: `App calculates ${formatCurrency(
@@ -801,10 +889,135 @@ export function AccountInspectorDialog({
         });
       }
     });
-    balanceWarnings.push(...negativeEvents.slice(-25).reverse());
+
+    // Group transactions by calendar day (yyyy-MM-dd) and evaluate End-of-Day balances
+    // so same-day inflows/transfers-in offset same-day outflows without false mid-day alerts.
+    const validDatedTxs = transactions
+      .filter((t) => t && t.date && isValid(new Date(t.date)))
+      .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+    const byDateMap = new Map<string, Transaction[]>();
+    validDatedTxs.forEach((t) => {
+      const dayKey = format(new Date(t.date), "yyyy-MM-dd");
+      const list = byDateMap.get(dayKey) || [];
+      list.push(t);
+      byDateMap.set(dayKey, list);
+    });
+
+    const runBalances: Record<string, number> = {
+      "cash-wallet": 0,
+      "digital-wallet": 0,
+    };
+    accounts.forEach((a) => {
+      if (a.type !== "card") runBalances[a.id] = 0;
+    });
+
+    const sortedDays = Array.from(byDateMap.keys()).sort();
+    const eodNegativeEvents: IrregularityItem[] = [];
+
+    sortedDays.forEach((dayKey) => {
+      const dayTxs = byDateMap.get(dayKey) || [];
+      const touchedOutflowByAccount = new Map<
+        string,
+        { totalOutflow: number; lastOutflowTx: Transaction; count: number }
+      >();
+
+      dayTxs.forEach((t) => {
+        const amt = Number(t.amount) || 0;
+        const recordOutflow = (accId: string) => {
+          const prev = touchedOutflowByAccount.get(accId);
+          touchedOutflowByAccount.set(accId, {
+            totalOutflow: (prev?.totalOutflow || 0) + amt,
+            lastOutflowTx: t,
+            count: (prev?.count || 0) + 1,
+          });
+        };
+
+        if (
+          t.type === "income" &&
+          t.accountId &&
+          runBalances[t.accountId] !== undefined
+        ) {
+          runBalances[t.accountId] += amt;
+        } else if (t.type === "expense") {
+          if (t.paymentMethod === "cash") {
+            runBalances["cash-wallet"] -= amt;
+            recordOutflow("cash-wallet");
+          } else if (t.paymentMethod === "digital") {
+            runBalances["digital-wallet"] -= amt;
+            recordOutflow("digital-wallet");
+          } else if (
+            t.paymentMethod === "online" &&
+            t.accountId &&
+            runBalances[t.accountId] !== undefined
+          ) {
+            runBalances[t.accountId] -= amt;
+            recordOutflow(t.accountId);
+          }
+        } else if (t.type === "transfer") {
+          if (t.fromAccountId && runBalances[t.fromAccountId] !== undefined) {
+            runBalances[t.fromAccountId] -= amt;
+            recordOutflow(t.fromAccountId);
+          }
+          if (t.toAccountId && runBalances[t.toAccountId] !== undefined) {
+            runBalances[t.toAccountId] += amt;
+          }
+        }
+      });
+
+      const dayDate = new Date(`${dayKey}T12:00:00`);
+      if (
+        isValid(dayDate) &&
+        isWithinInterval(dayDate, { start: mStart, end: mEnd })
+      ) {
+        touchedOutflowByAccount.forEach((outInfo, accId) => {
+          const eodBal = runBalances[accId];
+          if (eodBal < -0.01) {
+            const accLabel = getAccountLabel(accId);
+            const isWallet =
+              accId === "cash-wallet" || accId === "digital-wallet";
+            eodNegativeEvents.push({
+              id: `eod-neg-${dayKey}-${accId}`,
+              severity: "warning",
+              date: outInfo.lastOutflowTx.date,
+              account: accLabel,
+              accountId: accId,
+              description:
+                outInfo.count > 1
+                  ? `${outInfo.lastOutflowTx.description || "Expense"} (+${
+                      outInfo.count - 1
+                    } more on ${format(dayDate, "dd/MM")})`
+                  : outInfo.lastOutflowTx.description ||
+                    outInfo.lastOutflowTx.type,
+              amount: outInfo.totalOutflow,
+              transaction: outInfo.lastOutflowTx,
+              topUpSuggestion:
+                isWallet && primaryAccount
+                  ? {
+                      targetAccountId: accId,
+                      targetAccountName: accLabel,
+                      deficitAmount: Math.abs(eodBal),
+                      suggestedDateIso: outInfo.lastOutflowTx.date,
+                    }
+                  : undefined,
+              detail: `${accLabel} closed at ${formatCurrency(
+                eodBal
+              )} at the end of ${format(
+                dayDate,
+                "dd/MM/yyyy"
+              )}. You can click Edit to change the payment method/date, Issue ${formatCurrency(
+                Math.abs(eodBal)
+              )} from ${primaryAccount?.name || "Primary"}, or Ignore this alert.`,
+            });
+          }
+        });
+      }
+    });
+
+    rawBalanceWarnings.push(...eodNegativeEvents.reverse());
 
     // 6. Potential Duplicate Detection (within inspected month)
-    const duplicateIssues: IrregularityItem[] = [];
+    const rawDuplicateIssues: IrregularityItem[] = [];
     const seenMap = new Map<string, Transaction[]>();
     transactions.forEach((t) => {
       if (!t || !t.date) return;
@@ -827,7 +1040,7 @@ export function AccountInspectorDialog({
     seenMap.forEach((list, key) => {
       if (list.length > 1) {
         const sample = list[0];
-        duplicateIssues.push({
+        rawDuplicateIssues.push({
           id: `dup-${key}`,
           severity: "warning",
           date: sample.date,
@@ -839,13 +1052,26 @@ export function AccountInspectorDialog({
               : getAccountLabel(sample.accountId, sample.paymentMethod),
           description: sample.description || sample.type,
           amount: sample.amount,
+          transaction: sample,
           detail: `Found ${list.length} identical entries on ${format(
             new Date(sample.date),
             "dd/MM/yyyy"
-          )} for ${formatCurrency(sample.amount)}. Verify if intentional or duplicated.`,
+          )} for ${formatCurrency(
+            sample.amount
+          )}. Click Edit to inspect or Ignore if intentional.`,
         });
       }
     });
+
+    const filterDismissed = (items: IrregularityItem[]) =>
+      showDismissed ? items : items.filter((i) => !dismissedIds.has(i.id));
+
+    const balanceWarnings = filterDismissed(rawBalanceWarnings);
+    const duplicateIssues = filterDismissed(rawDuplicateIssues);
+    const hiddenWarningCount =
+      rawBalanceWarnings.length -
+      balanceWarnings.length +
+      (rawDuplicateIssues.length - duplicateIssues.length);
 
     const reconciliationErrors = monthlyAudits.filter(
       (a) => Math.abs(a.variance) >= 0.01
@@ -872,11 +1098,31 @@ export function AccountInspectorDialog({
       duplicateIssues,
       criticalCount,
       warningCount,
+      hiddenWarningCount,
       totalScanned: transactions.length,
     };
-  }, [accounts, transactions, loans, inspectMonth, scanTick, categories]);
+  }, [
+    accounts,
+    transactions,
+    loans,
+    inspectMonth,
+    scanTick,
+    categories,
+    primaryAccount,
+    dismissedIds,
+    showDismissed,
+  ]);
 
-  const renderIssueTable = (items: IrregularityItem[], emptyMessage: string) => {
+  const handleOpenEdit = (tx: Transaction) => {
+    setEditingTransaction(tx);
+    setIsEditDialogOpen(true);
+  };
+
+  const renderIssueTable = (
+    items: IrregularityItem[],
+    emptyMessage: string,
+    allowDismiss = false
+  ) => {
     if (items.length === 0) {
       return (
         <div className="flex items-center gap-2 rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2.5 text-xs text-emerald-700 dark:text-emerald-300">
@@ -891,35 +1137,99 @@ export function AccountInspectorDialog({
         <Table className="text-xs">
           <TableHeader>
             <TableRow className="bg-muted/40">
-              <TableHead className="w-24">Date</TableHead>
-              <TableHead className="w-36">Account</TableHead>
+              <TableHead className="w-20">Date</TableHead>
+              <TableHead className="w-32">Account</TableHead>
               <TableHead className="w-40">Description</TableHead>
-              <TableHead className="w-28 text-right">Amount</TableHead>
+              <TableHead className="w-24 text-right">Amount</TableHead>
               <TableHead>Finding</TableHead>
+              <TableHead className="w-44 text-right">Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {items.map((item) => (
-              <TableRow key={item.id}>
-                <TableCell className="tabular-nums whitespace-nowrap">
-                  {item.date && isValid(new Date(item.date))
-                    ? format(new Date(item.date), "dd/MM/yy")
-                    : "-"}
-                </TableCell>
-                <TableCell className="font-medium">
-                  {item.account || "-"}
-                </TableCell>
-                <TableCell className="max-w-[180px] truncate" title={item.description}>
-                  {item.description}
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
-                  {item.amount !== undefined ? formatCurrency(item.amount) : "-"}
-                </TableCell>
-                <TableCell className="text-muted-foreground leading-relaxed">
-                  {item.detail}
-                </TableCell>
-              </TableRow>
-            ))}
+            {items.map((item) => {
+              const isDismissed = dismissedIds.has(item.id);
+              return (
+                <TableRow
+                  key={item.id}
+                  className={cn(isDismissed && "opacity-50")}
+                >
+                  <TableCell className="tabular-nums whitespace-nowrap">
+                    {item.date && isValid(new Date(item.date))
+                      ? format(new Date(item.date), "dd/MM/yy")
+                      : "-"}
+                  </TableCell>
+                  <TableCell className="font-medium whitespace-nowrap">
+                    {item.account || "-"}
+                  </TableCell>
+                  <TableCell
+                    className="max-w-[180px] truncate"
+                    title={item.description}
+                  >
+                    {item.description}
+                  </TableCell>
+                  <TableCell className="text-right font-mono tabular-nums whitespace-nowrap">
+                    {item.amount !== undefined
+                      ? formatCurrency(item.amount)
+                      : "-"}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground leading-relaxed min-w-[220px]">
+                    {item.detail}
+                  </TableCell>
+                  <TableCell className="text-right whitespace-nowrap">
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {item.transaction && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-7 px-2 text-[11px]"
+                          onClick={() => handleOpenEdit(item.transaction!)}
+                          title="Edit this transaction (change payment method, account, or date)"
+                        >
+                          <Pencil className="mr-1 h-3 w-3" />
+                          Edit
+                        </Button>
+                      )}
+                      {item.topUpSuggestion && primaryAccount && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isCreatingTopUp === item.id}
+                          className="h-7 px-2 text-[11px] border-primary/40 text-primary hover:bg-primary/10"
+                          onClick={() => handleCreateWalletTopUp(item)}
+                          title={`Record transfer of ${formatCurrency(
+                            Math.ceil(item.topUpSuggestion.deficitAmount)
+                          )} from ${primaryAccount.name} to ${
+                            item.topUpSuggestion.targetAccountName
+                          }`}
+                        >
+                          <ArrowRightLeft className="mr-1 h-3 w-3" />
+                          {isCreatingTopUp === item.id
+                            ? "Adding..."
+                            : `Issue ${formatCurrency(
+                                Math.ceil(item.topUpSuggestion.deficitAmount)
+                              )}`}
+                        </Button>
+                      )}
+                      {allowDismiss && !isDismissed && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                          onClick={() => handleDismissWarning(item.id)}
+                          title="Ignore this warning"
+                        >
+                          <EyeOff className="mr-1 h-3 w-3" />
+                          Ignore
+                        </Button>
+                      )}
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       </div>
@@ -927,409 +1237,481 @@ export function AccountInspectorDialog({
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl max-h-[88vh] flex flex-col p-0 overflow-hidden">
-        <DialogHeader className="px-6 pt-5 pb-4 border-b bg-muted/20">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-6">
-            <div className="flex items-center gap-3">
-              <div
-                className={cn(
-                  "h-10 w-10 rounded-lg flex items-center justify-center flex-shrink-0",
-                  audit.criticalCount > 0
-                    ? "bg-red-500/10 text-red-600"
-                    : audit.warningCount > 0
-                    ? "bg-amber-500/10 text-amber-600"
-                    : "bg-emerald-500/10 text-emerald-600"
-                )}
-              >
-                {audit.criticalCount > 0 ? (
-                  <AlertTriangle className="h-5 w-5" />
-                ) : (
-                  <ShieldCheck className="h-5 w-5" />
-                )}
-              </div>
-              <div>
-                <DialogTitle className="text-lg font-bold tracking-tight">
-                  Account Irregularity Inspector
-                </DialogTitle>
-                <DialogDescription className="text-xs mt-0.5">
-                  Audits ledger balances, monthly reports, loans, split items,
-                  and references for {format(inspectMonth, "MMMM yyyy")}.
-                </DialogDescription>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 self-start sm:self-center">
-              <div className="inline-flex items-center gap-1 rounded-md border bg-background p-0.5">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  onClick={() => setInspectMonth((d) => subMonths(d, 1))}
-                  aria-label="Previous month"
+    <>
+      <Dialog open={isOpen} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-5xl max-h-[88vh] flex flex-col p-0 overflow-hidden">
+          <DialogHeader className="px-6 pt-5 pb-4 border-b bg-muted/20">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pr-6">
+              <div className="flex items-center gap-3">
+                <div
+                  className={cn(
+                    "h-10 w-10 rounded-lg flex items-center justify-center flex-shrink-0",
+                    audit.criticalCount > 0
+                      ? "bg-red-500/10 text-red-600"
+                      : audit.warningCount > 0
+                      ? "bg-amber-500/10 text-amber-600"
+                      : "bg-emerald-500/10 text-emerald-600"
+                  )}
                 >
-                  <ChevronLeft className="h-4 w-4" />
-                </Button>
-                <span className="text-xs font-semibold tabular-nums w-28 text-center">
-                  {format(inspectMonth, "MMM yyyy")}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  onClick={() => setInspectMonth((d) => addMonths(d, 1))}
-                  aria-label="Next month"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-8 text-xs"
-                onClick={() => setScanTick((t) => t + 1)}
-              >
-                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
-                Re-scan
-              </Button>
-            </div>
-          </div>
-        </DialogHeader>
-
-        <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
-          {/* Summary KPI Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="rounded-lg border bg-card p-3">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Overall Health
-              </p>
-              <p
-                className={cn(
-                  "text-base font-bold mt-1 flex items-center gap-1.5",
-                  audit.criticalCount > 0
-                    ? "text-red-600"
-                    : audit.warningCount > 0
-                    ? "text-amber-600"
-                    : "text-emerald-600"
-                )}
-              >
-                {audit.criticalCount > 0 ? (
-                  <>
-                    <XCircle className="h-4 w-4" /> Action Needed
-                  </>
-                ) : audit.warningCount > 0 ? (
-                  <>
-                    <AlertTriangle className="h-4 w-4" /> Review Warnings
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="h-4 w-4" /> All Reconciled
-                  </>
-                )}
-              </p>
-            </div>
-            <div className="rounded-lg border bg-card p-3">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Critical Irregularities
-              </p>
-              <p
-                className={cn(
-                  "text-xl font-bold font-mono tabular-nums mt-0.5",
-                  audit.criticalCount > 0 ? "text-red-600" : "text-emerald-600"
-                )}
-              >
-                {audit.criticalCount}
-              </p>
-            </div>
-            <div className="rounded-lg border bg-card p-3">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Warnings ({format(inspectMonth, "MMM")})
-              </p>
-              <p
-                className={cn(
-                  "text-xl font-bold font-mono tabular-nums mt-0.5",
-                  audit.warningCount > 0 ? "text-amber-600" : "text-emerald-600"
-                )}
-              >
-                {audit.warningCount}
-              </p>
-            </div>
-            <div className="rounded-lg border bg-card p-3">
-              <p className="text-[11px] font-medium text-muted-foreground">
-                Entries Audited
-              </p>
-              <p className="text-xl font-bold font-mono tabular-nums mt-0.5 text-foreground">
-                {audit.totalScanned}
-              </p>
-            </div>
-          </div>
-
-          <Tabs defaultValue="reconciliation" className="w-full">
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="reconciliation" className="text-xs">
-                <Scale className="mr-1.5 h-3.5 w-3.5" />
-                Monthly Reconciliation ({format(inspectMonth, "MMM yyyy")})
-              </TabsTrigger>
-              <TabsTrigger value="checks" className="text-xs">
-                <AlertTriangle className="mr-1.5 h-3.5 w-3.5" />
-                Irregularity Checks ({audit.criticalCount + audit.warningCount})
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="reconciliation" className="mt-4 space-y-3">
-              <p className="text-xs text-muted-foreground">
-                Verifies that{" "}
-                <strong className="text-foreground">
-                  Opening Balance + Monthly Net Flow = End-of-Month Ledger
-                  Closing Balance
-                </strong>{" "}
-                across Primary (SBI + Wallets) and every bank account.
-              </p>
-              <div className="rounded-lg border overflow-x-auto">
-                <Table className="text-xs">
-                  <TableHeader>
-                    <TableRow className="bg-muted/40">
-                      <TableHead>Account</TableHead>
-                      <TableHead className="text-right">Opening Bal.</TableHead>
-                      <TableHead className="text-right">
-                        Report Net Flow
-                      </TableHead>
-                      <TableHead className="text-right">
-                        Report Closing
-                      </TableHead>
-                      <TableHead className="text-right">
-                        Ledger Closing
-                      </TableHead>
-                      <TableHead className="text-right">Variance</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {audit.monthlyAudits.map((row) => {
-                      const netFlow = row.reportInflow - row.reportOutflow;
-                      const hasVar = Math.abs(row.variance) >= 0.01;
-                      return (
-                        <TableRow key={row.id}>
-                          <TableCell className="font-semibold">
-                            {row.name}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums">
-                            {formatCurrency(row.openingBalance)}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              "text-right font-mono tabular-nums",
-                              netFlow >= 0 ? "text-emerald-600" : "text-red-600"
-                            )}
-                          >
-                            {netFlow >= 0 ? "+" : ""}
-                            {formatCurrency(netFlow)}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums font-medium">
-                            {formatCurrency(row.reportClosing)}
-                          </TableCell>
-                          <TableCell className="text-right font-mono tabular-nums font-semibold">
-                            {formatCurrency(row.ledgerClosing)}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              "text-right font-mono tabular-nums font-bold",
-                              hasVar ? "text-red-600" : "text-emerald-600"
-                            )}
-                          >
-                            {hasVar
-                              ? formatCurrency(row.variance)
-                              : "Matched (₹0.00)"}
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-              {audit.reconciliationErrors.length > 0 && (
-                <div className="rounded-md border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-700 dark:text-red-300 space-y-1">
-                  <p className="font-semibold flex items-center gap-1.5">
-                    <AlertTriangle className="h-4 w-4" />
-                    Why is there a variance?
-                  </p>
-                  <p>
-                    Switch to the <strong>Irregularity Checks</strong> tab above
-                    to see the exact Loan sync, Split total, or Account
-                    reference entries causing the difference.
-                  </p>
+                  {audit.criticalCount > 0 ? (
+                    <AlertTriangle className="h-5 w-5" />
+                  ) : (
+                    <ShieldCheck className="h-5 w-5" />
+                  )}
                 </div>
-              )}
-            </TabsContent>
+                <div>
+                  <DialogTitle className="text-lg font-bold tracking-tight">
+                    Account Irregularity Inspector
+                  </DialogTitle>
+                  <DialogDescription className="text-xs mt-0.5">
+                    Audits ledger balances, monthly reports, loans, split items,
+                    and references for {format(inspectMonth, "MMMM yyyy")}.
+                  </DialogDescription>
+                </div>
+              </div>
 
-            <TabsContent value="checks" className="mt-4">
-              <Accordion
-                type="multiple"
-                defaultValue={[
-                  ...(audit.loanSyncIssues.length > 0 ? ["loans"] : []),
-                  ...(audit.splitIssues.length > 0 ? ["splits"] : []),
-                  ...(audit.referenceIssues.length > 0 ? ["refs"] : []),
-                  ...(audit.balanceWarnings.length > 0 ? ["balances"] : []),
-                  ...(audit.duplicateIssues.length > 0 ? ["dups"] : []),
-                ]}
-                className="w-full space-y-2"
-              >
-                <AccordionItem value="loans" className="rounded-lg border px-3">
-                  <AccordionTrigger className="py-3 hover:no-underline">
-                    <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <Link2Off className="h-4 w-4 text-primary" />
-                        Loan ↔ Ledger Sync Check
-                      </span>
-                      <span
-                        className={cn(
-                          "font-mono tabular-nums",
-                          audit.loanSyncIssues.length > 0
-                            ? "text-red-600"
-                            : "text-emerald-600"
-                        )}
-                      >
-                        {audit.loanSyncIssues.length === 0
-                          ? "Passed"
-                          : `${audit.loanSyncIssues.length} issue(s)`}
-                      </span>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent className="pb-3">
-                    {renderIssueTable(
-                      audit.loanSyncIssues,
-                      "All loan records and ledger transfers are properly linked and match in amount, date, and account."
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-
-                <AccordionItem value="splits" className="rounded-lg border px-3">
-                  <AccordionTrigger className="py-3 hover:no-underline">
-                    <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <Split className="h-4 w-4 text-primary" />
-                        Split Expense Integrity Check
-                      </span>
-                      <span
-                        className={cn(
-                          "font-mono tabular-nums",
-                          audit.splitIssues.length > 0
-                            ? "text-red-600"
-                            : "text-emerald-600"
-                        )}
-                      >
-                        {audit.splitIssues.length === 0
-                          ? "Passed"
-                          : `${audit.splitIssues.length} mismatch(es)`}
-                      </span>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent className="pb-3">
-                    {renderIssueTable(
-                      audit.splitIssues,
-                      "Every multi-item expense matches the sum of its split items."
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-
-                <AccordionItem value="refs" className="rounded-lg border px-3">
-                  <AccordionTrigger className="py-3 hover:no-underline">
-                    <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <FileWarning className="h-4 w-4 text-primary" />
-                        Account &amp; Reference Validity
-                      </span>
-                      <span
-                        className={cn(
-                          "font-mono tabular-nums",
-                          audit.referenceIssues.length > 0
-                            ? "text-red-600"
-                            : "text-emerald-600"
-                        )}
-                      >
-                        {audit.referenceIssues.length === 0
-                          ? "Passed"
-                          : `${audit.referenceIssues.length} issue(s)`}
-                      </span>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent className="pb-3">
-                    {renderIssueTable(
-                      audit.referenceIssues,
-                      "All transactions reference valid active accounts, payment methods, dates, and amounts."
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-
-                <AccordionItem
-                  value="balances"
-                  className="rounded-lg border px-3"
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+                <div className="inline-flex items-center gap-1 rounded-md border bg-background p-0.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    onClick={() => setInspectMonth((d) => subMonths(d, 1))}
+                    aria-label="Previous month"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <span className="text-xs font-semibold tabular-nums w-28 text-center">
+                    {format(inspectMonth, "MMM yyyy")}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    onClick={() => setInspectMonth((d) => addMonths(d, 1))}
+                    aria-label="Next month"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+                {dismissedIds.size > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 text-xs text-muted-foreground"
+                    onClick={handleRestoreAllWarnings}
+                    title="Restore all ignored warnings"
+                  >
+                    <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                    Restore Ignored ({dismissedIds.size})
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-8 text-xs"
+                  onClick={() => setScanTick((t) => t + 1)}
                 >
-                  <AccordionTrigger className="py-3 hover:no-underline">
-                    <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <TrendingDown className="h-4 w-4 text-primary" />
-                        Negative Balances &amp; Actual Diffs (
-                        {format(inspectMonth, "MMM yyyy")})
-                      </span>
-                      <span
-                        className={cn(
-                          "font-mono tabular-nums",
-                          audit.balanceWarnings.length > 0
-                            ? "text-amber-600"
-                            : "text-emerald-600"
-                        )}
-                      >
-                        {audit.balanceWarnings.length === 0
-                          ? "Clean"
-                          : `${audit.balanceWarnings.length} alert(s)`}
-                      </span>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent className="pb-3">
-                    {renderIssueTable(
-                      audit.balanceWarnings,
-                      "No negative bank/wallet balances or Actual vs Calculated differences found for this month."
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
+                  <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                  Re-scan
+                </Button>
+              </div>
+            </div>
+          </DialogHeader>
 
-                <AccordionItem value="dups" className="rounded-lg border px-3">
-                  <AccordionTrigger className="py-3 hover:no-underline">
-                    <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <Copy className="h-4 w-4 text-primary" />
-                        Potential Duplicate Entries (
-                        {format(inspectMonth, "MMM yyyy")})
-                      </span>
-                      <span
-                        className={cn(
-                          "font-mono tabular-nums",
-                          audit.duplicateIssues.length > 0
-                            ? "text-amber-600"
-                            : "text-emerald-600"
-                        )}
-                      >
-                        {audit.duplicateIssues.length === 0
-                          ? "None found"
-                          : `${audit.duplicateIssues.length} group(s)`}
-                      </span>
-                    </div>
-                  </AccordionTrigger>
-                  <AccordionContent className="pb-3">
-                    {renderIssueTable(
-                      audit.duplicateIssues,
-                      "No duplicate entries detected for this month."
-                    )}
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
-            </TabsContent>
-          </Tabs>
-        </div>
-      </DialogContent>
-    </Dialog>
+          <div className="flex-1 overflow-y-auto px-6 py-4 space-y-5">
+            {/* Summary KPI Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="rounded-lg border bg-card p-3">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Overall Health
+                </p>
+                <p
+                  className={cn(
+                    "text-base font-bold mt-1 flex items-center gap-1.5",
+                    audit.criticalCount > 0
+                      ? "text-red-600"
+                      : audit.warningCount > 0
+                      ? "text-amber-600"
+                      : "text-emerald-600"
+                  )}
+                >
+                  {audit.criticalCount > 0 ? (
+                    <>
+                      <XCircle className="h-4 w-4" /> Action Needed
+                    </>
+                  ) : audit.warningCount > 0 ? (
+                    <>
+                      <AlertTriangle className="h-4 w-4" /> Review Warnings
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" /> All Reconciled
+                    </>
+                  )}
+                </p>
+              </div>
+              <div className="rounded-lg border bg-card p-3">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Critical Irregularities
+                </p>
+                <p
+                  className={cn(
+                    "text-xl font-bold font-mono tabular-nums mt-0.5",
+                    audit.criticalCount > 0
+                      ? "text-red-600"
+                      : "text-emerald-600"
+                  )}
+                >
+                  {audit.criticalCount}
+                </p>
+              </div>
+              <div className="rounded-lg border bg-card p-3">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Warnings ({format(inspectMonth, "MMM")})
+                </p>
+                <p
+                  className={cn(
+                    "text-xl font-bold font-mono tabular-nums mt-0.5",
+                    audit.warningCount > 0
+                      ? "text-amber-600"
+                      : "text-emerald-600"
+                  )}
+                >
+                  {audit.warningCount}
+                </p>
+              </div>
+              <div className="rounded-lg border bg-card p-3">
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Entries Audited
+                </p>
+                <p className="text-xl font-bold font-mono tabular-nums mt-0.5 text-foreground">
+                  {audit.totalScanned}
+                </p>
+              </div>
+            </div>
+
+            <Tabs defaultValue="reconciliation" className="w-full">
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="reconciliation" className="text-xs">
+                  <Scale className="mr-1.5 h-3.5 w-3.5" />
+                  Monthly Reconciliation ({format(inspectMonth, "MMM yyyy")})
+                </TabsTrigger>
+                <TabsTrigger value="checks" className="text-xs">
+                  <AlertTriangle className="mr-1.5 h-3.5 w-3.5" />
+                  Irregularity Checks ({audit.criticalCount + audit.warningCount}
+                  )
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="reconciliation" className="mt-4 space-y-3">
+                <p className="text-xs text-muted-foreground">
+                  Verifies that{" "}
+                  <strong className="text-foreground">
+                    Opening Balance + Monthly Net Flow = End-of-Month Ledger
+                    Closing Balance
+                  </strong>{" "}
+                  across Primary (SBI + Wallets) and every bank account.
+                </p>
+                <div className="rounded-lg border overflow-x-auto">
+                  <Table className="text-xs">
+                    <TableHeader>
+                      <TableRow className="bg-muted/40">
+                        <TableHead>Account</TableHead>
+                        <TableHead className="text-right">
+                          Opening Bal.
+                        </TableHead>
+                        <TableHead className="text-right">
+                          Report Net Flow
+                        </TableHead>
+                        <TableHead className="text-right">
+                          Report Closing
+                        </TableHead>
+                        <TableHead className="text-right">
+                          Ledger Closing
+                        </TableHead>
+                        <TableHead className="text-right">Variance</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {audit.monthlyAudits.map((row) => {
+                        const netFlow = row.reportInflow - row.reportOutflow;
+                        const hasVar = Math.abs(row.variance) >= 0.01;
+                        return (
+                          <TableRow key={row.id}>
+                            <TableCell className="font-semibold">
+                              {row.name}
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums">
+                              {formatCurrency(row.openingBalance)}
+                            </TableCell>
+                            <TableCell
+                              className={cn(
+                                "text-right font-mono tabular-nums",
+                                netFlow >= 0
+                                  ? "text-emerald-600"
+                                  : "text-red-600"
+                              )}
+                            >
+                              {netFlow >= 0 ? "+" : ""}
+                              {formatCurrency(netFlow)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums font-medium">
+                              {formatCurrency(row.reportClosing)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono tabular-nums font-semibold">
+                              {formatCurrency(row.ledgerClosing)}
+                            </TableCell>
+                            <TableCell
+                              className={cn(
+                                "text-right font-mono tabular-nums font-bold",
+                                hasVar ? "text-red-600" : "text-emerald-600"
+                              )}
+                            >
+                              {hasVar
+                                ? formatCurrency(row.variance)
+                                : "Matched (₹0.00)"}
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                    </TableBody>
+                  </Table>
+                </div>
+                {audit.reconciliationErrors.length > 0 && (
+                  <div className="rounded-md border border-red-500/30 bg-red-500/5 p-3 text-xs text-red-700 dark:text-red-300 space-y-1">
+                    <p className="font-semibold flex items-center gap-1.5">
+                      <AlertTriangle className="h-4 w-4" />
+                      Why is there a variance?
+                    </p>
+                    <p>
+                      Switch to the <strong>Irregularity Checks</strong> tab
+                      above to see the exact Loan sync, Split total, or Account
+                      reference entries causing the difference.
+                    </p>
+                  </div>
+                )}
+              </TabsContent>
+
+              <TabsContent value="checks" className="mt-4">
+                <Accordion
+                  type="multiple"
+                  defaultValue={[
+                    ...(audit.loanSyncIssues.length > 0 ? ["loans"] : []),
+                    ...(audit.splitIssues.length > 0 ? ["splits"] : []),
+                    ...(audit.referenceIssues.length > 0 ? ["refs"] : []),
+                    ...(audit.balanceWarnings.length > 0 ? ["balances"] : []),
+                    ...(audit.duplicateIssues.length > 0 ? ["dups"] : []),
+                  ]}
+                  className="w-full space-y-2"
+                >
+                  <AccordionItem
+                    value="loans"
+                    className="rounded-lg border px-3"
+                  >
+                    <AccordionTrigger className="py-3 hover:no-underline">
+                      <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
+                        <span className="flex items-center gap-2">
+                          <Link2Off className="h-4 w-4 text-primary" />
+                          Loan ↔ Ledger Sync Check
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono tabular-nums",
+                            audit.loanSyncIssues.length > 0
+                              ? "text-red-600"
+                              : "text-emerald-600"
+                          )}
+                        >
+                          {audit.loanSyncIssues.length === 0
+                            ? "Passed"
+                            : `${audit.loanSyncIssues.length} issue(s)`}
+                        </span>
+                      </div>
+                    </AccordionTrigger>
+                    <AccordionContent className="pb-3">
+                      {renderIssueTable(
+                        audit.loanSyncIssues,
+                        "All loan records and ledger transfers are properly linked and match in amount, date, and account."
+                      )}
+                    </AccordionContent>
+                  </AccordionItem>
+
+                  <AccordionItem
+                    value="splits"
+                    className="rounded-lg border px-3"
+                  >
+                    <AccordionTrigger className="py-3 hover:no-underline">
+                      <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
+                        <span className="flex items-center gap-2">
+                          <Split className="h-4 w-4 text-primary" />
+                          Split Expense Integrity Check
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono tabular-nums",
+                            audit.splitIssues.length > 0
+                              ? "text-red-600"
+                              : "text-emerald-600"
+                          )}
+                        >
+                          {audit.splitIssues.length === 0
+                            ? "Passed"
+                            : `${audit.splitIssues.length} mismatch(es)`}
+                        </span>
+                      </div>
+                    </AccordionTrigger>
+                    <AccordionContent className="pb-3">
+                      {renderIssueTable(
+                        audit.splitIssues,
+                        "Every multi-item expense matches the sum of its split items."
+                      )}
+                    </AccordionContent>
+                  </AccordionItem>
+
+                  <AccordionItem
+                    value="refs"
+                    className="rounded-lg border px-3"
+                  >
+                    <AccordionTrigger className="py-3 hover:no-underline">
+                      <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
+                        <span className="flex items-center gap-2">
+                          <FileWarning className="h-4 w-4 text-primary" />
+                          Account &amp; Reference Validity
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono tabular-nums",
+                            audit.referenceIssues.length > 0
+                              ? "text-red-600"
+                              : "text-emerald-600"
+                          )}
+                        >
+                          {audit.referenceIssues.length === 0
+                            ? "Passed"
+                            : `${audit.referenceIssues.length} issue(s)`}
+                        </span>
+                      </div>
+                    </AccordionTrigger>
+                    <AccordionContent className="pb-3">
+                      {renderIssueTable(
+                        audit.referenceIssues,
+                        "All transactions reference valid active accounts, payment methods, dates, and amounts."
+                      )}
+                    </AccordionContent>
+                  </AccordionItem>
+
+                  <AccordionItem
+                    value="balances"
+                    className="rounded-lg border px-3"
+                  >
+                    <AccordionTrigger className="py-3 hover:no-underline">
+                      <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
+                        <span className="flex items-center gap-2">
+                          <TrendingDown className="h-4 w-4 text-primary" />
+                          End-of-Day Negative Balances &amp; Actual Diffs (
+                          {format(inspectMonth, "MMM yyyy")})
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono tabular-nums",
+                            audit.balanceWarnings.length > 0
+                              ? "text-amber-600"
+                              : "text-emerald-600"
+                          )}
+                        >
+                          {audit.balanceWarnings.length === 0
+                            ? "Clean"
+                            : `${audit.balanceWarnings.length} alert(s)`}
+                        </span>
+                      </div>
+                    </AccordionTrigger>
+                    <AccordionContent className="pb-3 space-y-2">
+                      {audit.balanceWarnings.length > 1 && (
+                        <div className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
+                          <span className="text-muted-foreground">
+                            Only days where an account finished the day below
+                            ₹0.00 are shown (same-day inflows are automatically
+                            netted first).
+                          </span>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-[11px] flex-shrink-0"
+                            onClick={() => {
+                              const next = new Set(dismissedIds);
+                              audit.balanceWarnings.forEach((w) =>
+                                next.add(w.id)
+                              );
+                              persistDismissed(next);
+                            }}
+                          >
+                            <EyeOff className="mr-1 h-3 w-3" />
+                            Ignore All ({audit.balanceWarnings.length})
+                          </Button>
+                        </div>
+                      )}
+                      {renderIssueTable(
+                        audit.balanceWarnings,
+                        "No end-of-day negative bank/wallet balances or Actual vs Calculated differences found for this month.",
+                        true
+                      )}
+                    </AccordionContent>
+                  </AccordionItem>
+
+                  <AccordionItem
+                    value="dups"
+                    className="rounded-lg border px-3"
+                  >
+                    <AccordionTrigger className="py-3 hover:no-underline">
+                      <div className="flex items-center justify-between w-full pr-3 text-xs font-semibold">
+                        <span className="flex items-center gap-2">
+                          <Copy className="h-4 w-4 text-primary" />
+                          Potential Duplicate Entries (
+                          {format(inspectMonth, "MMM yyyy")})
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono tabular-nums",
+                            audit.duplicateIssues.length > 0
+                              ? "text-amber-600"
+                              : "text-emerald-600"
+                          )}
+                        >
+                          {audit.duplicateIssues.length === 0
+                            ? "None found"
+                            : `${audit.duplicateIssues.length} group(s)`}
+                        </span>
+                      </div>
+                    </AccordionTrigger>
+                    <AccordionContent className="pb-3">
+                      {renderIssueTable(
+                        audit.duplicateIssues,
+                        "No duplicate entries detected for this month.",
+                        true
+                      )}
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
+              </TabsContent>
+            </Tabs>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <AddTransactionDialog
+        isOpen={isEditDialogOpen}
+        onOpenChange={setIsEditDialogOpen}
+        accounts={accountDataForEditDialog}
+        transactionToEdit={editingTransaction}
+        transactions={transactions}
+        loans={loans}
+      />
+    </>
   );
 }
