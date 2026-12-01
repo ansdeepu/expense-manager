@@ -36,6 +36,7 @@ import {
   ShieldCheck,
   MoreVertical,
   PackageCheck,
+  RefreshCw,
 } from "lucide-react";
 import { usePWAInstall } from "@/components/pwa-registration";
 import { useToast } from "@/hooks/use-toast";
@@ -46,6 +47,7 @@ export default function HelpPage() {
   const { toast } = useToast();
   const [appOrigin, setAppOrigin] = useState<string>("");
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [isRefreshingApp, setIsRefreshingApp] = useState(false);
   const [showManualStepsHighlight, setShowManualStepsHighlight] =
     useState(false);
 
@@ -116,6 +118,30 @@ export default function HelpPage() {
     handleCopyAppUrl();
   };
 
+  const handleForceRefreshApp = async () => {
+    setIsRefreshingApp(true);
+    try {
+      if ("caches" in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      if ("serviceWorker" in navigator) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        await Promise.all(regs.map((r) => r.unregister().catch(() => {})));
+      }
+      toast({
+        title: "Cache Cleared — Reloading RupeeFlow",
+        description: "Fetching the latest version of the app now...",
+      });
+      setTimeout(() => {
+        window.location.reload();
+      }, 300);
+    } catch {
+      window.location.reload();
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* RupeeFlow Android App Installation & APK Section */}
@@ -132,11 +158,11 @@ export default function HelpPage() {
                     RupeeFlow for Android
                   </CardTitle>
                   <span className="text-xs font-mono font-semibold text-primary">
-                    v2.4 • WebAPK &amp; Biometric Ready
+                    v2.5 • WebAPK &amp; Biometric Ready
                   </span>
                 </div>
                 <CardDescription className="text-xs mt-1">
-                  Install RupeeFlow as a standalone Android application with
+                  Install RupeeFlow as a standalone Android or Desktop application with
                   full-screen display, app drawer icon, and native Fingerprint /
                   Face unlock.
                 </CardDescription>
@@ -147,7 +173,7 @@ export default function HelpPage() {
               {isInstalled ? (
                 <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                   <CheckCircle2 className="h-4 w-4" />
-                  Android App Installed &amp; Active
+                  App Installed &amp; Active
                 </div>
               ) : (
                 <Button
@@ -159,6 +185,22 @@ export default function HelpPage() {
                   Install Android App
                 </Button>
               )}
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleForceRefreshApp}
+                disabled={isRefreshingApp}
+                className="h-9 text-xs"
+              >
+                <RefreshCw
+                  className={`mr-1.5 h-3.5 w-3.5 ${
+                    isRefreshingApp ? "animate-spin" : ""
+                  }`}
+                />
+                {isRefreshingApp ? "Updating..." : "Clear Cache & Reload"}
+              </Button>
 
               <Button
                 type="button"

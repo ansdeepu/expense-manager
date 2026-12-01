@@ -129,7 +129,7 @@ export function ServiceWorkerRegistration() {
     let swRegistration: globalThis.ServiceWorkerRegistration | null = null;
 
     navigator.serviceWorker
-      .register("/sw.js")
+      .register("/sw.js", { updateViaCache: "none" })
       .then((registration) => {
         swRegistration = registration;
         registration.update().catch(() => {});

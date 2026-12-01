@@ -9,11 +9,12 @@ import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/ca
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ReportView } from "@/components/dashboard/reports/report-view";
+import { AccountInspectorDialog } from "@/components/dashboard/account-inspector-dialog";
 import { useAuthState } from "@/hooks/use-auth-state";
 import { isAfter, parseISO, format } from "date-fns";
 import { useReportDate } from "@/context/report-date-context";
 import { Button } from "@/components/ui/button";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 
@@ -33,6 +34,7 @@ export default function ReportsPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [loans, setLoans] = useState<Loan[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const { currentDate, goToPreviousMonth, goToNextMonth } = useReportDate();
 
   useEffect(() => {
@@ -192,28 +194,40 @@ export default function ReportsPage() {
             An overview of your finances for {format(currentDate, "MMMM yyyy")}.
           </p>
         </div>
-        <div className="inline-flex items-center gap-1 rounded-lg border bg-card p-1 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={goToPreviousMonth}
-            aria-label="Previous month"
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-10 gap-1.5 text-xs font-semibold"
+            onClick={() => setIsInspectorOpen(true)}
           >
-            <ChevronLeft className="h-4 w-4" />
+            <ShieldCheck className="h-4 w-4 text-primary" />
+            Inspect Accounts
           </Button>
-          <span className="text-sm font-semibold tabular-nums w-32 text-center whitespace-nowrap">
-            {format(currentDate, "MMMM yyyy")}
-          </span>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={goToNextMonth}
-            aria-label="Next month"
-          >
-            <ChevronRight className="h-4 w-4" />
-          </Button>
+          <div className="inline-flex items-center gap-1 rounded-lg border bg-card p-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={goToPreviousMonth}
+              aria-label="Previous month"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-sm font-semibold tabular-nums w-32 text-center whitespace-nowrap">
+              {format(currentDate, "MMMM yyyy")}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8"
+              onClick={goToNextMonth}
+              aria-label="Next month"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -269,10 +283,21 @@ export default function ReportsPage() {
               isOverallSummary={false}
               accountId={account.id}
               isPrimaryReport={!!account.isPrimary}
+              onOpenInspector={() => setIsInspectorOpen(true)}
             />
           </TabsContent>
         ))}
       </Tabs>
+
+      <AccountInspectorDialog
+        isOpen={isInspectorOpen}
+        onOpenChange={setIsInspectorOpen}
+        accounts={accounts}
+        transactions={transactions}
+        categories={categories}
+        loans={loans}
+        referenceDate={currentDate}
+      />
     </div>
   );
 }

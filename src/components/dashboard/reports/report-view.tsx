@@ -4,7 +4,8 @@
 import React, { useState, useMemo } from "react";
 import type { Transaction, Category, Account, Loan, LoanTransaction } from "@/lib/data";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { BookText, TrendingUp, TrendingDown, IndianRupee, ChevronDown, ChevronUp, Landmark } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { BookText, TrendingUp, TrendingDown, IndianRupee, ChevronDown, ChevronUp, Landmark, ShieldCheck, AlertTriangle } from "lucide-react";
 import { format, startOfMonth, endOfMonth, isWithinInterval, isValid, isBefore, parseISO } from "date-fns";
 import {
   Table,
@@ -71,7 +72,8 @@ export function ReportView({
   accounts = [], 
   loans = [], 
   accountId, 
-  isPrimaryReport 
+  isPrimaryReport,
+  onOpenInspector,
  }: { 
   transactions?: Transaction[], 
   categories?: Category[], 
@@ -79,7 +81,8 @@ export function ReportView({
   loans?: Loan[], 
   isOverallSummary?: boolean, 
   accountId?: string, 
-  isPrimaryReport?: boolean 
+  isPrimaryReport?: boolean,
+  onOpenInspector?: () => void,
  }) {
   const getCategoryType = useMemo(() => (catName: string) => {
       const mainCat = categories.find(c => c && c.name === catName);
@@ -341,7 +344,7 @@ export function ReportView({
     const isInEcosystem = (accId?: string) => accId === primaryAccount?.id || accId === 'cash-wallet' || accId === 'digital-wallet' || (accId && creditCardIds.has(accId));
 
     loans.forEach(loan => {
-        if (!loan || !loan.personName || loan.personName.toLowerCase().includes('sbi')) return;
+        if (!loan || !loan.personName || loan.personName.toLowerCase().includes('sbi credit card')) return;
         (loan.transactions || []).forEach(tx => {
             if (!tx || !tx.date) return;
             const d = new Date(tx.date);
@@ -439,7 +442,6 @@ export function ReportView({
                   }];
 
             entries.forEach(({ cat, sub, amount }) => {
-                if (bankExpenseNames.has(cat)) return;
                 data.totalExpense += amount;
                 if (!data.expenseByCategory[cat]) data.expenseByCategory[cat] = { total: 0, budget: 0, subcategories: {} };
                 data.expenseByCategory[cat].total += amount;
@@ -861,13 +863,185 @@ export function ReportView({
     );
   }
 
-  const grandTotalInflow = monthlyReport.totalIncome + monthlyLoanReport.totalLoanTaken + monthlyLoanReport.totalRepaymentReceived + monthlyLoanReport.totalSBILoan + monthlyLoanReport.totalSBICashback + monthlyTransferSummary.totalIn;
-  const sbiOut = monthlyLoanReport.totalSBIRepayment + monthlyLoanReport.totalSBICharges;
+  const grandTotalInflow = monthlyReport.totalIncome + monthlyLoanReport.totalLoanTaken + monthlyLoanReport.totalRepaymentReceived + monthlyLoanReport.totalSBILoan + monthlyLoanReport.totalSBICharges + monthlyLoanReport.totalSBICashback + monthlyTransferSummary.totalIn;
+  const sbiOut = monthlyLoanReport.totalSBIRepayment;
   const grandTotalOutflow = monthlyReport.totalExpense + monthlyLoanReport.totalLoanGiven + monthlyLoanReport.totalRepaymentMade + sbiOut + monthlyTransferSummary.total + monthlyLoanReport.totalSBICashback;
   const netBalance = grandTotalInflow - grandTotalOutflow;
 
+  // Primary Ecosystem Opening Balance (before start of month) & Ledger Closing Balance (through end of month)
+  const primaryReconciliation = useMemo(() => {
+    if (!isPrimaryReport || !primaryAccount) return null;
+    const isPrimaryCash = (id?: string) =>
+      id === primaryAccount.id || id === "cash-wallet" || id === "digital-wallet";
+
+    let openingBalance = 0;
+    let ledgerMonthInflow = 0;
+    let ledgerMonthOutflow = 0;
+
+    transactions.forEach((t) => {
+      if (!t || !t.date) return;
+      const d = new Date(t.date);
+      if (!isValid(d)) return;
+
+      let inflow = 0;
+      let outflow = 0;
+      const amt = Number(t.amount) || 0;
+
+      if (t.type === "income") {
+        if (
+          t.accountId === primaryAccount.id ||
+          t.accountId === "cash-wallet" ||
+          t.accountId === "digital-wallet" ||
+          t.paymentMethod === "cash" ||
+          t.paymentMethod === "digital"
+        ) {
+          inflow += amt;
+        }
+      } else if (t.type === "expense") {
+        if (
+          (t.paymentMethod === "online" && t.accountId === primaryAccount.id) ||
+          t.paymentMethod === "cash" ||
+          t.paymentMethod === "digital"
+        ) {
+          outflow += amt;
+        }
+      } else if (t.type === "transfer") {
+        const fromCash = isPrimaryCash(t.fromAccountId);
+        const toCash = isPrimaryCash(t.toAccountId);
+        if (fromCash && !toCash) outflow += amt;
+        if (toCash && !fromCash) inflow += amt;
+      }
+
+      if (isBefore(d, monthStart)) {
+        openingBalance += inflow - outflow;
+      } else if (isWithinInterval(d, { start: monthStart, end: monthEnd })) {
+        ledgerMonthInflow += inflow;
+        ledgerMonthOutflow += outflow;
+      }
+    });
+
+    const ledgerClosingBalance =
+      openingBalance + ledgerMonthInflow - ledgerMonthOutflow;
+    const reportClosingBalance = openingBalance + netBalance;
+    const variance = reportClosingBalance - ledgerClosingBalance;
+
+    return {
+      openingBalance,
+      ledgerClosingBalance,
+      reportClosingBalance,
+      variance: Math.abs(variance) < 0.01 ? 0 : variance,
+    };
+  }, [isPrimaryReport, primaryAccount, transactions, monthStart, monthEnd, netBalance]);
+
   return (
     <div className="space-y-6">
+        {primaryReconciliation && (
+          <Card className="border bg-card">
+            <CardHeader className="pb-3 border-b bg-muted/20 flex flex-row items-center justify-between gap-2 space-y-0">
+              <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                <div className="h-7 w-7 rounded-md bg-primary/10 text-primary flex items-center justify-center flex-shrink-0">
+                  <Landmark className="h-4 w-4" />
+                </div>
+                <span>
+                  Primary ({primaryAccount?.name}) Monthly Statement Summary
+                </span>
+              </CardTitle>
+              {Math.abs(primaryReconciliation.variance) < 0.01 ? (
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600">
+                  <ShieldCheck className="h-4 w-4" />
+                  Reconciled with Ledger
+                </span>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-600">
+                    <AlertTriangle className="h-4 w-4" />
+                    Variance: {formatCurrency(primaryReconciliation.variance)}
+                  </span>
+                  {onOpenInspector && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-7 text-xs border-red-500/40 text-red-600 hover:bg-red-500/10"
+                      onClick={onOpenInspector}
+                    >
+                      Inspect
+                    </Button>
+                  )}
+                </div>
+              )}
+            </CardHeader>
+            <CardContent className="pt-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Opening Balance
+                  </p>
+                  <p className="text-lg font-bold font-mono tabular-nums text-foreground">
+                    {formatCurrency(primaryReconciliation.openingBalance)}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Carried from prior month
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Monthly Net Flow
+                  </p>
+                  <p
+                    className={cn(
+                      "text-lg font-bold font-mono tabular-nums",
+                      netBalance >= 0 ? "text-green-600" : "text-red-600"
+                    )}
+                  >
+                    {netBalance >= 0 ? "+" : ""}
+                    {formatCurrency(netBalance)}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Inflow minus Outflow
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Closing Balance ({format(monthEnd, "dd/MM/yy")})
+                  </p>
+                  <p
+                    className={cn(
+                      "text-lg font-bold font-mono tabular-nums",
+                      primaryReconciliation.reportClosingBalance >= 0
+                        ? "text-primary"
+                        : "text-red-600"
+                    )}
+                  >
+                    {formatCurrency(primaryReconciliation.reportClosingBalance)}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Opening + Monthly Net Flow
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    Ledger Balance ({format(monthEnd, "dd/MM/yy")})
+                  </p>
+                  <p
+                    className={cn(
+                      "text-lg font-bold font-mono tabular-nums",
+                      primaryReconciliation.ledgerClosingBalance >= 0
+                        ? "text-foreground"
+                        : "text-red-600"
+                    )}
+                  >
+                    {formatCurrency(primaryReconciliation.ledgerClosingBalance)}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">
+                    Matches Transactions page
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
         <div className="grid gap-5 md:grid-cols-3">
             <Collapsible open={isInflowOpen} onOpenChange={setIsInflowOpen}>
               <CollapsibleTrigger asChild>
@@ -888,7 +1062,7 @@ export function ReportView({
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Loan Taken:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalLoanTaken)}</span></div>
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Repay. Received:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalRepaymentReceived)}</span></div>
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Transfer In:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyTransferSummary.totalIn)}</span></div>
-                      <div className="flex justify-between text-xs"><span className="text-muted-foreground">SBI Usage:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalSBILoan)}</span></div>
+                      <div className="flex justify-between text-xs"><span className="text-muted-foreground">SBI Usage &amp; Charges:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalSBILoan + monthlyLoanReport.totalSBICharges)}</span></div>
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">SBI Cashback:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalSBICashback)}</span></div>
                     </CollapsibleContent>
                   </CardContent>
@@ -914,7 +1088,7 @@ export function ReportView({
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Expenses:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyReport.totalExpense)}</span></div>
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Loan Given:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalLoanGiven)}</span></div>
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Repay. Made:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalRepaymentMade)}</span></div>
-                      <div className="flex justify-between text-xs"><span className="text-muted-foreground">SBI Card Repay & Adj:</span><span className="font-mono tabular-nums">{formatCurrency(sbiOut + monthlyLoanReport.totalSBICashback)}</span></div>
+                      <div className="flex justify-between text-xs"><span className="text-muted-foreground">SBI Card Repay &amp; Cashback Adj:</span><span className="font-mono tabular-nums">{formatCurrency(sbiOut + monthlyLoanReport.totalSBICashback)}</span></div>
                       <div className="flex justify-between text-xs"><span className="text-muted-foreground">Transfer Out:</span><span className="font-mono tabular-nums">{formatCurrency(monthlyTransferSummary.total)}</span></div>
                     </CollapsibleContent>
                   </CardContent>
@@ -972,6 +1146,7 @@ export function ReportView({
                                 </TableRow>
                                 {monthlyLoanReport.totalLoanTaken > 0 && (<TableRow className="font-medium text-green-600"><TableCell>Loan Taken</TableCell><TableCell className="text-right font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalLoanTaken)}</TableCell></TableRow>)}
                                 {monthlyLoanReport.totalSBILoan > 0 && (<TableRow className="font-medium text-green-600"><TableCell>SBI Credit Card Usage</TableCell><TableCell className="text-right font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalSBILoan)}</TableCell></TableRow>)}
+                                {monthlyLoanReport.totalSBICharges > 0 && (<TableRow className="font-medium text-green-600"><TableCell>SBI Credit Card Charges (Card Liability)</TableCell><TableCell className="text-right font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalSBICharges)}</TableCell></TableRow>)}
                                 {monthlyLoanReport.totalSBICashback > 0 && (<TableRow className="font-medium text-green-600"><TableCell>SBI Credit Card Cashback</TableCell><TableCell className="text-right font-mono tabular-nums">{formatCurrency(monthlyLoanReport.totalSBICashback)}</TableCell></TableRow>)}
                             </TableBody>
                             <TableFooter>

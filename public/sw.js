@@ -1,4 +1,4 @@
-const CACHE_NAME = 'budget-cache-v31';
+const CACHE_NAME = 'budget-cache-v32';
 const ASSETS_TO_CACHE = [
   '/manifest.json',
   '/icon.svg'
@@ -40,10 +40,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Always use network-first for page navigations to avoid stale HTML referencing old chunk hashes
+  // Always use network-first bypassing HTTP cache for page navigations to avoid stale HTML referencing old chunk hashes
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match('/'))
+      fetch(event.request, { cache: 'no-store' }).catch(() => caches.match('/'))
     );
     return;
   }

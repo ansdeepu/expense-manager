@@ -9,7 +9,7 @@ import type { Account, Transaction, Loan, Category } from "@/lib/data";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { format, isWithinInterval, startOfDay, endOfDay } from "date-fns";
-import { CalendarIcon, ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight, Printer, Search, XCircle, PlusCircle } from "lucide-react";
+import { CalendarIcon, ChevronsLeft, ChevronLeft, ChevronRight, ChevronsRight, Printer, Search, XCircle, PlusCircle, ShieldCheck } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { AddTransactionDialog } from "@/components/dashboard/transactions/add-transaction-dialog";
 import { AccountDetailsDialog } from "@/components/dashboard/account-details-dialog";
 import { BalanceBreakdownDialog } from "@/components/dashboard/transactions/balance-breakdown-dialog";
+import { AccountInspectorDialog } from "@/components/dashboard/account-inspector-dialog";
 
 type WalletType = 'cash-wallet' | 'digital-wallet';
 type AccountForDetails = (Account) | { id: WalletType, name: string, balance: number, walletPreferences?: any };
@@ -112,6 +113,7 @@ export default function TransactionsPage(props: {
   
   const [isDetailsDialogOpen, setIsDetailsDialogOpen] = useState(false);
   const [isBreakdownDialogOpen, setIsBreakdownDialogOpen] = useState(false);
+  const [isInspectorOpen, setIsInspectorOpen] = useState(false);
   const [isDetailsEcosystem, setIsDetailsEcosystem] = useState(false);
   const [selectedAccountForDetails, setSelectedAccountForDetails] = useState<AccountForDetails | null>(null);
   const [selectedBreakdown, setSelectedBreakdown] = useState<any>(null);
@@ -831,6 +833,10 @@ export default function TransactionsPage(props: {
             </div>
         </div>
         <div className="flex items-center gap-2 pt-1">
+            <Button onClick={() => setIsInspectorOpen(true)} variant="outline" size="sm" className="h-9 gap-1.5 text-xs font-semibold" title="Inspect account irregularities">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              Inspect
+            </Button>
             <Button onClick={handleClearFilters} variant="outline" size="icon" className="h-9 w-9"><XCircle className="h-4 w-4" /></Button>
             <Button onClick={handlePrint} variant="outline" size="icon" className="h-9 w-9"><Printer className="h-4 w-4" /></Button>
         </div>
@@ -901,6 +907,16 @@ export default function TransactionsPage(props: {
         transactionToEdit={transactionToEdit}
         transactions={allTransactions}
         loans={loans}
+      />
+
+      <AccountInspectorDialog
+        isOpen={isInspectorOpen}
+        onOpenChange={setIsInspectorOpen}
+        accounts={accounts}
+        transactions={allTransactions}
+        categories={categories}
+        loans={loans}
+        referenceDate={reconciliationDate || new Date()}
       />
     </div>
   );
