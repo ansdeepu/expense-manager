@@ -1,11 +1,11 @@
 
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import type { Transaction, Category, Account, Loan, LoanTransaction } from "@/lib/data";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { BookText, TrendingUp, TrendingDown, IndianRupee, ChevronDown, ChevronUp, Landmark, ShieldCheck, AlertTriangle } from "lucide-react";
+import { BookText, TrendingUp, TrendingDown, IndianRupee, ChevronDown, ChevronUp, ChevronRight, Landmark, ShieldCheck, AlertTriangle, ArrowRightLeft, Trash2, FolderTree } from "lucide-react";
 import { format, startOfMonth, endOfMonth, isWithinInterval, isValid, isBefore, parseISO } from "date-fns";
 import {
   Table,
@@ -27,9 +27,38 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useReportDate } from "@/context/report-date-context";
 import { FinancialAdvice } from "./financial-advice";
 import { cn } from "@/lib/utils";
+import { db } from "@/lib/firebase";
+import { addDoc, collection, deleteDoc, doc, updateDoc } from "firebase/firestore";
+import { useAuthState } from "@/hooks/use-auth-state";
+import { useToast } from "@/hooks/use-toast";
+
+const POST_BANK_PARENT_STORAGE_KEY = "post_bank_subfund_parents_v1";
+
+const DEFAULT_STAFF_CLUB_CHILD_PATTERNS = [
+  "jayaram treatment",
+  "slr retirement",
+  "onam celebration",
+];
 
 const formatCurrency = (amount: number) => {
   let val = amount;
@@ -84,6 +113,9 @@ export function ReportView({
   isPrimaryReport?: boolean,
   onOpenInspector?: () => void,
  }) {
+  const [user] = useAuthState();
+  const { toast } = useToast();
+
   const getCategoryType = useMemo(() => (catName: string) => {
       const norm = (catName || "").trim().toLowerCase();
       const mainCat = categories.find(c => c && c.name?.trim().toLowerCase() === norm);
@@ -102,6 +134,45 @@ export function ReportView({
   const [isOutflowOpen, setIsOutflowOpen] = useState(false);
   const [isNetOpen, setIsNetOpen] = useState(false);
 
+  // Internal Sub-Fund Settlement / Transfer state (for Post Bank sub-funds)
+  const [isSubFundDialogOpen, setIsSubFundDialogOpen] = useState(false);
+  const [moveFromSubFund, setMoveFromSubFund] = useState("");
+  const [moveToSubFund, setMoveToSubFund] = useState("");
+  const [moveAmount, setMoveAmount] = useState("");
+  const [moveDate, setMoveDate] = useState(() => format(new Date(), "yyyy-MM-dd"));
+  const [moveDescription, setMoveDescription] = useState("");
+  const [isSavingSubFundMove, setIsSavingSubFundMove] = useState(false);
+  const [deletingSubFundTxId, setDeletingSubFundTxId] = useState<string | null>(null);
+
+  // Hierarchical Main Category -> Sub-Category grouping state for Post Bank
+  const [localParentOverrides, setLocalParentOverrides] = useState<Record<string, string>>({});
+  const [isGroupingDialogOpen, setIsGroupingDialogOpen] = useState(false);
+  const [draftParentMap, setDraftParentMap] = useState<Record<string, string>>({});
+  const [isSavingGrouping, setIsSavingGrouping] = useState(false);
+  const [collapsedMainGroups, setCollapsedMainGroups] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const saved = window.localStorage.getItem(POST_BANK_PARENT_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === "object") {
+          setLocalParentOverrides(parsed);
+        }
+      }
+    } catch {
+      // Ignore storage error
+    }
+  }, []);
+
+  const toggleMainGroupCollapse = (mainName: string) => {
+    setCollapsedMainGroups(prev => ({
+      ...prev,
+      [mainName]: !prev[mainName],
+    }));
+  };
+
   const monthStart = useMemo(() => startOfMonth(currentDate), [currentDate]);
   const monthEnd = useMemo(() => endOfMonth(currentDate), [currentDate]);
   const currentMonthName = useMemo(() => format(currentDate, "MMM"), [currentDate]);
@@ -113,6 +184,217 @@ export function ReportView({
   const accountInfo = useMemo(() => accounts.find(a => a && a.id === accountId), [accounts, accountId]);
   const accountName = accountInfo?.name || 'Account';
   const isPostBank = accountName.toLowerCase().includes('post bank');
+
+  const openSettleSubFundDialog = (
+    targetCat?: { name: string; balance: number; parentCategory?: string },
+    allSubFunds?: { name: string; balance: number; parentCategory?: string }[]
+  ) => {
+    const defaultMainFund =
+      (targetCat?.parentCategory &&
+        allSubFunds?.find(
+          c => c.name.trim().toLowerCase() === targetCat.parentCategory!.trim().toLowerCase()
+        )?.name) ||
+      allSubFunds?.find(c => c.name.trim().toLowerCase().includes("staff club"))?.name ||
+      allSubFunds?.[0]?.name ||
+      "Staff Club Accounts";
+
+    if (targetCat) {
+      const isMainFund = targetCat.name.trim().toLowerCase() === defaultMainFund.trim().toLowerCase();
+      if (targetCat.balance < -0.01 && !isMainFund) {
+        // Deficit sub-fund (e.g. SLR Retirement - Jan 2026: -1000) -> Move from Parent Main Category to targetCat
+        const absAmt = Math.abs(targetCat.balance);
+        setMoveFromSubFund(defaultMainFund);
+        setMoveToSubFund(targetCat.name);
+        setMoveAmount(Number.isInteger(absAmt) ? String(absAmt) : absAmt.toFixed(2));
+        setMoveDescription(`Moved from ${defaultMainFund} to ${targetCat.name}`);
+      } else if (targetCat.balance > 0.01 && !isMainFund) {
+        // Surplus sub-fund (e.g. Onam Celebration 2026: +310) -> Move from targetCat to Parent Main Category
+        const absAmt = Math.abs(targetCat.balance);
+        setMoveFromSubFund(targetCat.name);
+        setMoveToSubFund(defaultMainFund);
+        setMoveAmount(Number.isInteger(absAmt) ? String(absAmt) : absAmt.toFixed(2));
+        setMoveDescription(`Moved balance from ${targetCat.name} to ${defaultMainFund}`);
+      } else {
+        const otherFund = allSubFunds?.find(c => c.name !== targetCat.name)?.name || "";
+        setMoveFromSubFund(targetCat.name);
+        setMoveToSubFund(otherFund);
+        setMoveAmount("");
+        setMoveDescription("");
+      }
+    } else {
+      const otherFund = allSubFunds?.find(c => c.name !== defaultMainFund)?.name || "";
+      setMoveFromSubFund(defaultMainFund);
+      setMoveToSubFund(otherFund);
+      setMoveAmount("");
+      setMoveDescription("");
+    }
+    setMoveDate(format(new Date(), "yyyy-MM-dd"));
+    setIsSubFundDialogOpen(true);
+  };
+
+  const openGroupingDialog = (
+    allSubFunds: { name: string; parentCategory?: string }[]
+  ) => {
+    const nextDraft: Record<string, string> = {};
+    allSubFunds.forEach(item => {
+      nextDraft[item.name] = item.parentCategory || "__MAIN__";
+    });
+    setDraftParentMap(nextDraft);
+    setIsGroupingDialogOpen(true);
+  };
+
+  const handleSaveGrouping = async () => {
+    setIsSavingGrouping(true);
+    try {
+      // Prevent circular references (a category whose parent is itself or another child)
+      const cleanedMap: Record<string, string> = {};
+      Object.entries(draftParentMap).forEach(([catName, parentVal]) => {
+        if (!parentVal || parentVal === "__MAIN__" || parentVal === catName) {
+          cleanedMap[catName.trim().toLowerCase()] = "__MAIN__";
+        } else {
+          cleanedMap[catName.trim().toLowerCase()] = parentVal;
+        }
+      });
+
+      setLocalParentOverrides(cleanedMap);
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(
+            POST_BANK_PARENT_STORAGE_KEY,
+            JSON.stringify(cleanedMap)
+          );
+        } catch {
+          // Ignore storage error
+        }
+      }
+
+      // Also persist parentCategory on all "Post Bank" category documents in Firestore
+      if (user && db) {
+        const postBankDocs = categories.filter(
+          c => c && c.name && c.name.trim().toLowerCase() === "post bank"
+        );
+        await Promise.all(
+          postBankDocs.map(async catDoc => {
+            const updatedSubs = (catDoc.subcategories || []).map(sub => {
+              const key = (sub?.name || "").trim().toLowerCase();
+              const assigned = cleanedMap[key];
+              return {
+                ...sub,
+                parentCategory: assigned || sub.parentCategory || "__MAIN__",
+              };
+            });
+            await updateDoc(doc(db, "categories", catDoc.id), {
+              subcategories: updatedSubs,
+            });
+          })
+        );
+      }
+
+      toast({
+        title: "Category Grouping Updated",
+        description: "Post Bank main categories and sub-categories have been updated.",
+      });
+      setIsGroupingDialogOpen(false);
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "Could not save grouping",
+        description: err?.message || "Please try again.",
+      });
+    } finally {
+      setIsSavingGrouping(false);
+    }
+  };
+
+  const handleSaveSubFundMove = async () => {
+    if (!user || !db || !accountId) return;
+    const fromSub = moveFromSubFund.trim();
+    const toSub = moveToSubFund.trim();
+    const parsedAmount = Number(moveAmount);
+
+    if (!fromSub || !toSub) {
+      toast({
+        variant: "destructive",
+        title: "Missing Sub-Fund",
+        description: "Please select both From Sub-Fund and To Sub-Fund.",
+      });
+      return;
+    }
+    if (fromSub.toLowerCase() === toSub.toLowerCase()) {
+      toast({
+        variant: "destructive",
+        title: "Same Sub-Fund Selected",
+        description: "From Sub-Fund and To Sub-Fund must be different.",
+      });
+      return;
+    }
+    if (isNaN(parsedAmount) || parsedAmount <= 0) {
+      toast({
+        variant: "destructive",
+        title: "Invalid Amount",
+        description: "Please enter a valid positive amount to move.",
+      });
+      return;
+    }
+
+    setIsSavingSubFundMove(true);
+    try {
+      const parsedDate = moveDate ? new Date(`${moveDate}T12:00:00`) : new Date();
+      const isoDate = isValid(parsedDate) ? parsedDate.toISOString() : new Date().toISOString();
+      const desc =
+        moveDescription.trim() || `Sub-Fund Transfer: ${fromSub} → ${toSub}`;
+
+      await addDoc(collection(db, "transactions"), {
+        userId: user.uid,
+        date: isoDate,
+        description: desc,
+        amount: parsedAmount,
+        type: "transfer",
+        accountId: accountId,
+        fromAccountId: accountId,
+        toAccountId: accountId,
+        category: "POST Bank",
+        subcategory: toSub,
+        isSubFundTransfer: true,
+        fromSubcategory: fromSub,
+        toSubcategory: toSub,
+      });
+
+      toast({
+        title: "Sub-Fund Balance Moved",
+        description: `Moved ${formatCurrency(parsedAmount)} from ${fromSub} to ${toSub}.`,
+      });
+      setIsSubFundDialogOpen(false);
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "Failed to Move Sub-Fund Balance",
+        description: err?.message || "Please try again.",
+      });
+    } finally {
+      setIsSavingSubFundMove(false);
+    }
+  };
+
+  const handleDeleteSubFundMove = async (txId: string) => {
+    if (!user || !db || !txId) return;
+    setDeletingSubFundTxId(txId);
+    try {
+      await deleteDoc(doc(db, "transactions", txId));
+      toast({
+        title: "Sub-Fund Move Reversed",
+        description: "The internal sub-fund settlement entry was removed.",
+      });
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "Could not remove settlement",
+        description: err?.message || "Please try again.",
+      });
+    } finally {
+      setDeletingSubFundTxId(null);
+    }
+  };
 
   const allTimeLoanDetails = useMemo(() => {
     if (!loans) return [];
@@ -205,7 +487,7 @@ export function ReportView({
     let totalLoanOutflow = 0;
 
     transactions.forEach(t => {
-        if (!t) return;
+        if (!t || t.isSubFundTransfer) return;
         const isRelated = t.accountId === accountId || t.fromAccountId === accountId || t.toAccountId === accountId;
         if (!isRelated) return;
 
@@ -259,7 +541,7 @@ export function ReportView({
 
     let prevBal = 0;
     transactions.forEach(t => {
-      if (!t || !t.date) return;
+      if (!t || !t.date || t.isSubFundTransfer) return;
       const d = new Date(t.date);
       if (!isValid(d) || !isBefore(d, monthStart)) return;
       if (t.accountId === accountId) {
@@ -273,13 +555,13 @@ export function ReportView({
     });
 
     const currentInflow = transactions.reduce((sum, t) => {
-        if (!t || !t.date) return sum;
+        if (!t || !t.date || t.isSubFundTransfer) return sum;
         const d = new Date(t.date);
         if (!isValid(d) || !isWithinInterval(d, { start: monthStart, end: monthEnd })) return sum;
         return (t.accountId === accountId && t.type === 'income') || (t.toAccountId === accountId && t.type === 'transfer') ? sum + t.amount : sum;
     }, 0);
     const currentOutflow = transactions.reduce((sum, t) => {
-        if (!t || !t.date) return sum;
+        if (!t || !t.date || t.isSubFundTransfer) return sum;
         const d = new Date(t.date);
         if (!isValid(d) || !isWithinInterval(d, { start: monthStart, end: monthEnd })) return sum;
         return (t.accountId === accountId && t.type === 'expense') || (t.fromAccountId === accountId && t.type === 'transfer') ? sum + t.amount : sum;
@@ -294,11 +576,18 @@ export function ReportView({
         c => c && c.name && c.name.trim().toLowerCase() === 'post bank'
     );
     const subcatMap = new Map<string, string>();
+    const firestoreParentMap = new Map<string, string>();
     postBankCats.forEach(catDoc => {
         (catDoc.subcategories || []).forEach(s => {
             const clean = (s?.name || '').trim();
-            if (clean && !subcatMap.has(clean.toLowerCase())) {
-                subcatMap.set(clean.toLowerCase(), clean);
+            if (clean) {
+                const lower = clean.toLowerCase();
+                if (!subcatMap.has(lower)) {
+                    subcatMap.set(lower, clean);
+                }
+                if (s.parentCategory && !firestoreParentMap.has(lower)) {
+                    firestoreParentMap.set(lower, s.parentCategory);
+                }
             }
         });
     });
@@ -315,13 +604,18 @@ export function ReportView({
                     subcatMap.set(clean.toLowerCase(), clean);
                 }
             };
-            if (t.subcategory) addCandidate(t.subcategory);
-            else if (t.category && t.category.trim().toLowerCase() !== 'post bank') addCandidate(t.category);
-            if (Array.isArray(t.items)) {
-                t.items.forEach(item => {
-                    if (item?.subcategory) addCandidate(item.subcategory);
-                    else if (item?.category && item.category.trim().toLowerCase() !== 'post bank') addCandidate(item.category);
-                });
+            if (t.isSubFundTransfer) {
+                if (t.fromSubcategory) addCandidate(t.fromSubcategory);
+                if (t.toSubcategory) addCandidate(t.toSubcategory);
+            } else {
+                if (t.subcategory) addCandidate(t.subcategory);
+                else if (t.category && t.category.trim().toLowerCase() !== 'post bank') addCandidate(t.category);
+                if (Array.isArray(t.items)) {
+                    t.items.forEach(item => {
+                        if (item?.subcategory) addCandidate(item.subcategory);
+                        else if (item?.category && item.category.trim().toLowerCase() !== 'post bank') addCandidate(item.category);
+                    });
+                }
             }
         });
     }
@@ -335,13 +629,64 @@ export function ReportView({
             ...incomeCategories.map(c => c.name?.trim()).filter(Boolean)
         ])).filter(name => name && name.toLowerCase() !== 'post bank');
 
+    const staffClubCanonicalName =
+        combinedPostBankCategories.find(name => name.trim().toLowerCase().includes("staff club")) ||
+        "Staff Club Accounts";
+
+    const resolveParentMainCategory = (catName: string): string | undefined => {
+        const lower = catName.trim().toLowerCase();
+        // 1. Check local override first
+        const localOverride = localParentOverrides[lower];
+        if (localOverride) {
+            if (localOverride === "__MAIN__" || localOverride.trim().toLowerCase() === lower) {
+                return undefined;
+            }
+            const matchedCanonical = combinedPostBankCategories.find(
+                c => c.trim().toLowerCase() === localOverride.trim().toLowerCase()
+            );
+            return matchedCanonical;
+        }
+        // 2. Check Firestore subcategory.parentCategory
+        const fsParent = firestoreParentMap.get(lower);
+        if (fsParent) {
+            if (fsParent === "__MAIN__" || fsParent.trim().toLowerCase() === lower) {
+                return undefined;
+            }
+            const matchedCanonical = combinedPostBankCategories.find(
+                c => c.trim().toLowerCase() === fsParent.trim().toLowerCase()
+            );
+            return matchedCanonical;
+        }
+        // 3. Default grouping for known Staff Club sub-categories (Jayaram Treatment, SLR Retirement - Jan 2026, Onam Celebration 2026)
+        if (
+            lower !== staffClubCanonicalName.trim().toLowerCase() &&
+            combinedPostBankCategories.some(c => c.trim().toLowerCase() === staffClubCanonicalName.trim().toLowerCase()) &&
+            DEFAULT_STAFF_CLUB_CHILD_PATTERNS.some(pattern => lower.includes(pattern))
+        ) {
+            return staffClubCanonicalName;
+        }
+        return undefined;
+    };
+
     const postBankAccordionData = isPostBank ? combinedPostBankCategories.map(cat => {
         const normCat = cat.trim().toLowerCase();
 
-        const getTxMatchAmount = (t: Transaction): { matched: boolean; amount: number } => {
+        const getTxMatchAmount = (t: Transaction): { matched: boolean; amount: number; subFundRole?: 'credit' | 'debit' } => {
             if (!t) return { matched: false, amount: 0 };
             const isRelated = t.accountId === accountId || t.fromAccountId === accountId || t.toAccountId === accountId;
             if (!isRelated) return { matched: false, amount: 0 };
+
+            if (t.isSubFundTransfer) {
+                const fromSub = (t.fromSubcategory || '').trim().toLowerCase();
+                const toSub = (t.toSubcategory || '').trim().toLowerCase();
+                if (toSub === normCat) {
+                    return { matched: true, amount: Number(t.amount) || 0, subFundRole: 'credit' };
+                }
+                if (fromSub === normCat) {
+                    return { matched: true, amount: Number(t.amount) || 0, subFundRole: 'debit' };
+                }
+                return { matched: false, amount: 0 };
+            }
 
             if (Array.isArray(t.items) && t.items.length > 0 && t.type === 'expense' && t.accountId === accountId) {
                 const matchingItems = t.items.filter(item => {
@@ -377,34 +722,136 @@ export function ReportView({
                 return dateA - dateB;
             });
 
-        let runningBalance = 0, creditTotal = 0, debitTotal = 0;
+        let runningBalance = 0, creditTotal = 0, debitTotal = 0, externalCreditTotal = 0, externalDebitTotal = 0;
         const txsWithDetails = filteredTxs.map(({ tx: t, match }) => {
             const matchedAmt = match.amount;
             let credit = 0, debit = 0, effect = 0;
-            if (t.type === 'income' && t.accountId === accountId) { credit = matchedAmt; effect = matchedAmt; }
-            else if (t.type === 'expense' && t.accountId === accountId) { debit = matchedAmt; effect = -matchedAmt; }
-            else if (t.type === 'transfer') {
-                if (t.toAccountId === accountId) { credit = matchedAmt; effect = matchedAmt; }
-                if (t.fromAccountId === accountId) { debit = matchedAmt; effect = -matchedAmt; }
+            if (match.subFundRole === 'credit') {
+                credit = matchedAmt;
+                effect = matchedAmt;
+            } else if (match.subFundRole === 'debit') {
+                debit = matchedAmt;
+                effect = -matchedAmt;
+            } else if (t.type === 'income' && t.accountId === accountId) {
+                credit = matchedAmt;
+                effect = matchedAmt;
+                externalCreditTotal += credit;
+            } else if (t.type === 'expense' && t.accountId === accountId) {
+                debit = matchedAmt;
+                effect = -matchedAmt;
+                externalDebitTotal += debit;
+            } else if (t.type === 'transfer') {
+                if (t.toAccountId === accountId) {
+                    credit = matchedAmt;
+                    effect = matchedAmt;
+                    externalCreditTotal += credit;
+                }
+                if (t.fromAccountId === accountId) {
+                    debit = matchedAmt;
+                    effect = -matchedAmt;
+                    externalDebitTotal += debit;
+                }
             }
             creditTotal += credit; debitTotal += debit; runningBalance += effect;
             return { ...t, credit: credit || null, debit: debit || null, balance: runningBalance };
         });
-        return { name: cat, totalCredit: creditTotal, totalDebit: debitTotal, balance: creditTotal - debitTotal, transactions: txsWithDetails.reverse() };
+        return {
+            name: cat,
+            parentCategory: resolveParentMainCategory(cat),
+            totalCredit: creditTotal,
+            totalDebit: debitTotal,
+            externalCreditTotal,
+            externalDebitTotal,
+            balance: creditTotal - debitTotal,
+            transactions: txsWithDetails.reverse()
+        };
     }) : [];
 
-    const totalPostBankCredit = postBankAccordionData.reduce((sum, cat) => sum + cat.totalCredit, 0);
-    const totalPostBankDebit = postBankAccordionData.reduce((sum, cat) => sum + cat.totalDebit, 0);
-    const totalPostBankBalance = totalPostBankCredit - totalPostBankDebit;
+    // Ensure no two-level chain occurs (if parent itself has a parent, treat parent as top-level)
+    const mainCategoryNamesSet = new Set(
+        postBankAccordionData
+            .filter(item => !item.parentCategory)
+            .map(item => item.name.trim().toLowerCase())
+    );
+
+    const normalizedAccordionData = postBankAccordionData.map(item => {
+        if (
+            item.parentCategory &&
+            !mainCategoryNamesSet.has(item.parentCategory.trim().toLowerCase())
+        ) {
+            return { ...item, parentCategory: undefined };
+        }
+        return item;
+    });
+
+    const postBankGroupedData = isPostBank
+        ? normalizedAccordionData
+              .filter(item => !item.parentCategory)
+              .map(mainCat => {
+                  const children = normalizedAccordionData.filter(
+                      c =>
+                          c.parentCategory &&
+                          c.parentCategory.trim().toLowerCase() === mainCat.name.trim().toLowerCase()
+                  );
+                  const hasChildren = children.length > 0;
+                  const memberNamesLower = new Set([
+                      mainCat.name.trim().toLowerCase(),
+                      ...children.map(c => c.name.trim().toLowerCase()),
+                  ]);
+
+                  // Calculate intra-group internal transfers so settling between a Main Category and its own Sub-Category does not inflate the Main Category group Credit/Debit
+                  let intraGroupTransferTotal = 0;
+                  if (hasChildren) {
+                      transactions.forEach(t => {
+                          if (!t || !t.isSubFundTransfer) return;
+                          const isRelated =
+                              t.accountId === accountId ||
+                              t.fromAccountId === accountId ||
+                              t.toAccountId === accountId;
+                          if (!isRelated) return;
+                          const fromSub = (t.fromSubcategory || "").trim().toLowerCase();
+                          const toSub = (t.toSubcategory || "").trim().toLowerCase();
+                          if (memberNamesLower.has(fromSub) && memberNamesLower.has(toSub)) {
+                              intraGroupTransferTotal += Number(t.amount) || 0;
+                          }
+                      });
+                  }
+
+                  const rawGroupCredit =
+                      mainCat.totalCredit + children.reduce((s, c) => s + c.totalCredit, 0);
+                  const rawGroupDebit =
+                      mainCat.totalDebit + children.reduce((s, c) => s + c.totalDebit, 0);
+
+                  const groupCredit = Math.max(0, rawGroupCredit - intraGroupTransferTotal);
+                  const groupDebit = Math.max(0, rawGroupDebit - intraGroupTransferTotal);
+                  const groupBalance =
+                      mainCat.balance + children.reduce((s, c) => s + c.balance, 0);
+
+                  return {
+                      ...mainCat,
+                      hasChildren,
+                      children,
+                      groupCredit,
+                      groupDebit,
+                      groupBalance,
+                  };
+              })
+        : [];
+
+    const totalPostBankCredit = normalizedAccordionData.reduce((sum, cat) => sum + cat.externalCreditTotal, 0);
+    const totalPostBankDebit = normalizedAccordionData.reduce((sum, cat) => sum + cat.externalDebitTotal, 0);
+    const totalPostBankBalance = normalizedAccordionData.reduce((sum, cat) => sum + cat.balance, 0);
 
     return {
         allTimeInflow, allTimeOutflow, closingBalance,
         prevBal, currentInflow, currentOutflow, monthClosingBalance,
         incomeSum, expenseSum, totalLoanInflow, totalLoanOutflow,
         allAccountIncomeDetails, allAccountExpenseDetails, totalTransferCredit, totalTransferDebit,
-        postBankAccordionData, totalPostBankCredit, totalPostBankDebit, totalPostBankBalance
+        postBankAccordionData: normalizedAccordionData,
+        postBankGroupedData,
+        totalPostBankCredit, totalPostBankDebit, totalPostBankBalance
     };
-  }, [isPrimaryReport, accountId, accountName, transactions, categories, monthStart, monthEnd, isPostBank]);
+  }, [isPrimaryReport, accountId, accountName, transactions, categories, monthStart, monthEnd, isPostBank, localParentOverrides]);
 
   const monthlyTransactions = useMemo(() => {
     return transactions.filter(t => {
@@ -739,9 +1186,33 @@ export function ReportView({
 
         {isPostBank && (
             <Card className="border bg-card">
-                <CardHeader className="pb-3 border-b bg-muted/20">
-                    <CardTitle className="text-base font-semibold">Post Bank Category Breakdown (All Time)</CardTitle>
-                    <CardDescription className="text-xs">Passbook status of all sub-funds and income streams within the Post Bank account.</CardDescription>
+                <CardHeader className="pb-3 border-b bg-muted/20 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div>
+                        <CardTitle className="text-base font-semibold">Post Bank Category Breakdown (All Time)</CardTitle>
+                        <CardDescription className="text-xs">Passbook status of all main categories and nested sub-categories within the Post Bank account.</CardDescription>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs gap-1.5"
+                            onClick={() => openGroupingDialog(s.postBankAccordionData)}
+                        >
+                            <FolderTree className="h-3.5 w-3.5 text-primary" />
+                            Group Sub-Categories
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 text-xs gap-1.5"
+                            onClick={() => openSettleSubFundDialog(undefined, s.postBankAccordionData)}
+                        >
+                            <ArrowRightLeft className="h-3.5 w-3.5 text-primary" />
+                            Move / Settle Sub-Fund
+                        </Button>
+                    </div>
                 </CardHeader>
                 <CardContent className="pt-4">
                     
@@ -749,16 +1220,194 @@ export function ReportView({
                     <div className="mb-6">
                        <h4 className="text-xs font-semibold text-green-600 border-b pb-2 mb-2">Income &amp; Sub-Fund Categories Summary</h4>
                        <Table className="text-xs">
-                           <TableHeader><TableRow><TableHead>Category</TableHead><TableHead className="text-right">Credit</TableHead><TableHead className="text-right">Debit</TableHead><TableHead className="text-right">Balance</TableHead></TableRow></TableHeader>
+                           <TableHeader>
+                               <TableRow>
+                                   <TableHead>Category / Sub-Category</TableHead>
+                                   <TableHead className="text-right">Credit</TableHead>
+                                   <TableHead className="text-right">Debit</TableHead>
+                                   <TableHead className="text-right">Balance</TableHead>
+                                   <TableHead className="text-right w-[85px]">Action</TableHead>
+                               </TableRow>
+                           </TableHeader>
                            <TableBody>
-                              {s.postBankAccordionData.map(cat => (
-                                 <TableRow key={cat.name}>
-                                     <TableCell className="font-medium">{cat.name}</TableCell>
-                                     <TableCell className="text-right font-mono tabular-nums text-green-600">{formatCurrency(cat.totalCredit)}</TableCell>
-                                     <TableCell className="text-right font-mono tabular-nums text-red-600">{formatCurrency(cat.totalDebit)}</TableCell>
-                                     <TableCell className={cn("text-right font-mono tabular-nums font-medium", cat.balance < 0 && "text-red-600")}>{formatCurrency(cat.balance)}</TableCell>
-                                 </TableRow>
-                              ))}
+                              {s.postBankGroupedData.map(group => {
+                                 if (!group.hasChildren) {
+                                    const isZeroBal = Math.abs(group.balance) < 0.01;
+                                    const isMainStaffClub = group.name.trim().toLowerCase().includes("staff club");
+                                    return (
+                                        <TableRow key={group.name} className={cn(isZeroBal && "text-muted-foreground")}>
+                                            <TableCell className={cn("font-medium", isZeroBal && "text-muted-foreground")}>{group.name}</TableCell>
+                                            <TableCell className={cn("text-right font-mono tabular-nums", isZeroBal ? "text-muted-foreground" : "text-green-600")}>{formatCurrency(group.totalCredit)}</TableCell>
+                                            <TableCell className={cn("text-right font-mono tabular-nums", isZeroBal ? "text-muted-foreground" : "text-red-600")}>{formatCurrency(group.totalDebit)}</TableCell>
+                                            <TableCell className={cn(
+                                                "text-right font-mono tabular-nums font-medium",
+                                                isZeroBal ? "text-muted-foreground" : group.balance < 0 ? "text-red-600 font-semibold" : "text-green-600 font-semibold"
+                                            )}>
+                                                {formatCurrency(group.balance)}
+                                            </TableCell>
+                                            <TableCell className="text-right">
+                                                {isZeroBal ? (
+                                                    <span className="text-[11px] text-muted-foreground">Settled</span>
+                                                ) : (
+                                                    <Button
+                                                        type="button"
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        className={cn(
+                                                            "h-6 px-2 text-[11px] gap-1",
+                                                            group.balance < 0
+                                                                ? "text-red-600 hover:text-red-700 hover:bg-red-500/10"
+                                                                : isMainStaffClub
+                                                                ? "text-primary hover:bg-primary/10"
+                                                                : "text-green-600 hover:text-green-700 hover:bg-green-500/10"
+                                                        )}
+                                                        onClick={() => openSettleSubFundDialog(group, s.postBankAccordionData)}
+                                                    >
+                                                        <ArrowRightLeft className="h-3 w-3" />
+                                                        {isMainStaffClub ? "Move" : "Settle"}
+                                                    </Button>
+                                                )}
+                                            </TableCell>
+                                        </TableRow>
+                                    );
+                                 }
+
+                                 const isGroupZero = Math.abs(group.groupBalance) < 0.01;
+                                 const isDirectZero = Math.abs(group.balance) < 0.01;
+                                 const isCollapsed = !!collapsedMainGroups[group.name];
+
+                                 return (
+                                    <React.Fragment key={group.name}>
+                                        {/* Parent Main Category Header Row */}
+                                        <TableRow className={cn("bg-muted/30", isGroupZero && "text-muted-foreground")}>
+                                            <TableCell className={cn("font-semibold", isGroupZero && "text-muted-foreground")}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => toggleMainGroupCollapse(group.name)}
+                                                    className="inline-flex items-center gap-1.5 text-left hover:underline"
+                                                >
+                                                    {isCollapsed ? (
+                                                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                                    ) : (
+                                                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                                    )}
+                                                    <span>{group.name}</span>
+                                                    <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                                        {group.children.length} sub-{group.children.length === 1 ? "category" : "categories"}
+                                                    </span>
+                                                </button>
+                                            </TableCell>
+                                            <TableCell className={cn("text-right font-mono tabular-nums font-semibold", isGroupZero ? "text-muted-foreground" : "text-green-600")}>
+                                                {formatCurrency(group.groupCredit)}
+                                            </TableCell>
+                                            <TableCell className={cn("text-right font-mono tabular-nums font-semibold", isGroupZero ? "text-muted-foreground" : "text-red-600")}>
+                                                {formatCurrency(group.groupDebit)}
+                                            </TableCell>
+                                            <TableCell className={cn(
+                                                "text-right font-mono tabular-nums font-bold",
+                                                isGroupZero ? "text-muted-foreground" : group.groupBalance < 0 ? "text-red-600" : "text-green-600"
+                                            )}>
+                                                {formatCurrency(group.groupBalance)}
+                                            </TableCell>
+                                            <TableCell className="text-right">
+                                                <span className="text-[10px] font-medium text-muted-foreground">
+                                                    {isGroupZero ? "Settled" : "Main Total"}
+                                                </span>
+                                            </TableCell>
+                                        </TableRow>
+
+                                        {/* Nested Direct Main Account Row + Sub-Category Rows */}
+                                        {!isCollapsed && (
+                                            <>
+                                                <TableRow className={cn("bg-background/60", isDirectZero && "text-muted-foreground")}>
+                                                    <TableCell className={cn("pl-7 text-[11px]", isDirectZero ? "text-muted-foreground" : "text-foreground/90")}>
+                                                        <span className="text-muted-foreground mr-1.5">↳</span>
+                                                        {group.name} <span className="text-[10px] text-muted-foreground">(Direct)</span>
+                                                    </TableCell>
+                                                    <TableCell className={cn("text-right font-mono tabular-nums text-[11px]", isDirectZero ? "text-muted-foreground" : "text-green-600")}>
+                                                        {formatCurrency(group.totalCredit)}
+                                                    </TableCell>
+                                                    <TableCell className={cn("text-right font-mono tabular-nums text-[11px]", isDirectZero ? "text-muted-foreground" : "text-red-600")}>
+                                                        {formatCurrency(group.totalDebit)}
+                                                    </TableCell>
+                                                    <TableCell className={cn(
+                                                        "text-right font-mono tabular-nums text-[11px] font-medium",
+                                                        isDirectZero ? "text-muted-foreground" : group.balance < 0 ? "text-red-600 font-semibold" : "text-green-600 font-semibold"
+                                                    )}>
+                                                        {formatCurrency(group.balance)}
+                                                    </TableCell>
+                                                    <TableCell className="text-right">
+                                                        {isDirectZero ? (
+                                                            <span className="text-[11px] text-muted-foreground">Settled</span>
+                                                        ) : (
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="sm"
+                                                                className="h-6 px-2 text-[11px] gap-1 text-primary hover:bg-primary/10"
+                                                                onClick={() => openSettleSubFundDialog(group, s.postBankAccordionData)}
+                                                            >
+                                                                <ArrowRightLeft className="h-3 w-3" />
+                                                                Move
+                                                            </Button>
+                                                        )}
+                                                    </TableCell>
+                                                </TableRow>
+
+                                                {group.children.map(child => {
+                                                    const isChildZero = Math.abs(child.balance) < 0.01;
+                                                    return (
+                                                        <TableRow key={`${group.name}-${child.name}`} className={cn("bg-background/60", isChildZero && "text-muted-foreground")}>
+                                                            <TableCell className={cn("pl-7 text-[11px]", isChildZero ? "text-muted-foreground" : "font-medium")}>
+                                                                <span className="text-muted-foreground mr-1.5">↳</span>
+                                                                {child.name}
+                                                            </TableCell>
+                                                            <TableCell className={cn("text-right font-mono tabular-nums text-[11px]", isChildZero ? "text-muted-foreground" : "text-green-600")}>
+                                                                {formatCurrency(child.totalCredit)}
+                                                            </TableCell>
+                                                            <TableCell className={cn("text-right font-mono tabular-nums text-[11px]", isChildZero ? "text-muted-foreground" : "text-red-600")}>
+                                                                {formatCurrency(child.totalDebit)}
+                                                            </TableCell>
+                                                            <TableCell className={cn(
+                                                                "text-right font-mono tabular-nums text-[11px] font-medium",
+                                                                isChildZero ? "text-muted-foreground" : child.balance < 0 ? "text-red-600 font-semibold" : "text-green-600 font-semibold"
+                                                            )}>
+                                                                {formatCurrency(child.balance)}
+                                                            </TableCell>
+                                                            <TableCell className="text-right">
+                                                                {isChildZero ? (
+                                                                    <span className="text-[11px] text-muted-foreground">Settled</span>
+                                                                ) : (
+                                                                    <Button
+                                                                        type="button"
+                                                                        variant="ghost"
+                                                                        size="sm"
+                                                                        className={cn(
+                                                                            "h-6 px-2 text-[11px] gap-1",
+                                                                            child.balance < 0
+                                                                                ? "text-red-600 hover:text-red-700 hover:bg-red-500/10"
+                                                                                : "text-green-600 hover:text-green-700 hover:bg-green-500/10"
+                                                                        )}
+                                                                        onClick={() => openSettleSubFundDialog(child, s.postBankAccordionData)}
+                                                                        title={
+                                                                            child.balance < 0
+                                                                                ? `Move ${formatCurrency(Math.abs(child.balance))} from ${group.name} to settle ${child.name}`
+                                                                                : `Move ${formatCurrency(child.balance)} from ${child.name} to ${group.name}`
+                                                                        }
+                                                                    >
+                                                                        <ArrowRightLeft className="h-3 w-3" />
+                                                                        Settle
+                                                                    </Button>
+                                                                )}
+                                                            </TableCell>
+                                                        </TableRow>
+                                                    );
+                                                })}
+                                            </>
+                                        )}
+                                    </React.Fragment>
+                                 );
+                              })}
                            </TableBody>
                        </Table>
                     </div>
@@ -770,21 +1419,16 @@ export function ReportView({
                                     <TableCell className="font-semibold text-sm p-1">Section Total (All Categories)</TableCell>
                                     <TableCell className="text-right font-mono tabular-nums text-green-600 font-bold text-sm p-1">{formatCurrency(s.totalPostBankCredit)}</TableCell>
                                     <TableCell className="text-right font-mono tabular-nums text-red-600 font-bold text-sm p-1">{formatCurrency(s.totalPostBankDebit)}</TableCell>
-                                    <TableCell className={cn("text-right font-mono tabular-nums font-bold text-sm p-1", s.totalPostBankBalance < 0 ? "text-red-600" : "text-primary")}>{formatCurrency(s.totalPostBankBalance)}</TableCell>
+                                    <TableCell className={cn("text-right font-mono tabular-nums font-bold text-sm p-1", Math.abs(s.totalPostBankBalance) < 0.01 ? "text-muted-foreground" : s.totalPostBankBalance < 0 ? "text-red-600" : "text-primary")}>{formatCurrency(s.totalPostBankBalance)}</TableCell>
                                 </TableRow>
                             </TableFooter>
                         </Table>
                     </div>
                     <Accordion type="single" collapsible className="w-full">
-                        {s.postBankAccordionData.map((cat, idx) => (
-                            <AccordionItem key={idx} value={`post-${idx}`}>
-                                <AccordionTrigger className="hover:no-underline py-3">
-                                    <div className="flex justify-between w-full pr-4 text-sm font-medium">
-                                        <span>{cat.name}</span>
-                                        <span className={cn("font-bold font-mono tabular-nums", cat.balance >= 0 ? "text-green-600" : "text-red-600")}>{formatCurrency(cat.balance)}</span>
-                                    </div>
-                                </AccordionTrigger>
-                                <AccordionContent>
+                        {s.postBankGroupedData.map((group, idx) => {
+                            const renderPassbookTable = (cat: (typeof s.postBankAccordionData)[number]) => {
+                                const isZeroBal = Math.abs(cat.balance) < 0.01;
+                                return (
                                     <div className="p-3 bg-muted/20 rounded-lg border">
                                         <Table className="text-xs">
                                             <TableHeader>
@@ -798,30 +1442,382 @@ export function ReportView({
                                             </TableHeader>
                                             <TableBody>
                                                 {cat.transactions.map((tx, i) => (
-                                                    <TableRow key={i}>
+                                                    <TableRow key={tx.id || i}>
                                                         <TableCell className="tabular-nums">{tx.date ? format(new Date(tx.date), 'dd/MM/yy') : ''}</TableCell>
-                                                        <TableCell>{tx.description || ''}</TableCell>
+                                                        <TableCell>
+                                                            <div className="flex items-center justify-between gap-2">
+                                                                <div>
+                                                                    <span>{tx.description || ''}</span>
+                                                                    {tx.isSubFundTransfer && (
+                                                                        <span className="ml-1.5 inline-flex items-center rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                                                            Sub-Fund Move ({tx.fromSubcategory} → {tx.toSubcategory})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                {tx.isSubFundTransfer && tx.id && (
+                                                                    <Button
+                                                                        type="button"
+                                                                        variant="ghost"
+                                                                        size="sm"
+                                                                        className="h-6 px-1.5 text-muted-foreground hover:text-red-600"
+                                                                        disabled={deletingSubFundTxId === tx.id}
+                                                                        onClick={() => handleDeleteSubFundMove(tx.id)}
+                                                                        title="Undo / remove this internal sub-fund settlement"
+                                                                    >
+                                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                                    </Button>
+                                                                )}
+                                                            </div>
+                                                        </TableCell>
                                                         <TableCell className="text-right font-mono tabular-nums text-green-600">{tx.credit ? formatCurrency(tx.credit) : ''}</TableCell>
                                                         <TableCell className="text-right font-mono tabular-nums text-red-600">{tx.debit ? formatCurrency(tx.debit) : ''}</TableCell>
-                                                        <TableCell className="text-right font-mono tabular-nums">{formatCurrency(tx.balance)}</TableCell>
+                                                        <TableCell className={cn("text-right font-mono tabular-nums", Math.abs(tx.balance) < 0.01 && "text-muted-foreground")}>{formatCurrency(tx.balance)}</TableCell>
                                                     </TableRow>
                                                 ))}
+                                                {cat.transactions.length === 0 && (
+                                                    <TableRow>
+                                                        <TableCell colSpan={5} className="text-center py-3 text-muted-foreground italic">
+                                                            No transactions recorded in this category.
+                                                        </TableCell>
+                                                    </TableRow>
+                                                )}
                                             </TableBody>
                                             <TableFooter>
                                                 <TableRow className="bg-muted/40">
                                                     <TableCell colSpan={2} className="font-bold">Total</TableCell>
                                                     <TableCell className="text-right font-mono tabular-nums text-green-600 font-bold">{formatCurrency(cat.totalCredit)}</TableCell>
                                                     <TableCell className="text-right font-mono tabular-nums text-red-600 font-bold">{formatCurrency(cat.totalDebit)}</TableCell>
-                                                    <TableCell className="text-right font-mono tabular-nums font-bold">{formatCurrency(cat.balance)}</TableCell>
+                                                    <TableCell className={cn("text-right font-mono tabular-nums font-bold", isZeroBal && "text-muted-foreground")}>{formatCurrency(cat.balance)}</TableCell>
                                                 </TableRow>
                                             </TableFooter>
                                         </Table>
                                     </div>
-                                </AccordionContent>
-                            </AccordionItem>
-                        ))}
+                                );
+                            };
+
+                            if (!group.hasChildren) {
+                                const isZeroBal = Math.abs(group.balance) < 0.01;
+                                return (
+                                    <AccordionItem key={idx} value={`post-${idx}`}>
+                                        <AccordionTrigger className="hover:no-underline py-3">
+                                            <div className="flex justify-between w-full pr-4 text-sm font-medium">
+                                                <span className={cn(isZeroBal && "text-muted-foreground")}>{group.name}</span>
+                                                <span className={cn(
+                                                    "font-bold font-mono tabular-nums",
+                                                    isZeroBal ? "text-muted-foreground font-normal" : group.balance > 0 ? "text-green-600" : "text-red-600"
+                                                )}>
+                                                    {formatCurrency(group.balance)}
+                                                </span>
+                                            </div>
+                                        </AccordionTrigger>
+                                        <AccordionContent>
+                                            {renderPassbookTable(group)}
+                                        </AccordionContent>
+                                    </AccordionItem>
+                                );
+                            }
+
+                            const isGroupZero = Math.abs(group.groupBalance) < 0.01;
+                            const isDirectZero = Math.abs(group.balance) < 0.01;
+
+                            return (
+                                <AccordionItem key={idx} value={`post-${idx}`}>
+                                    <AccordionTrigger className="hover:no-underline py-3">
+                                        <div className="flex justify-between items-center w-full pr-4 text-sm font-medium">
+                                            <div className="flex items-center gap-2">
+                                                <span className={cn("font-semibold", isGroupZero && "text-muted-foreground")}>{group.name}</span>
+                                                <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                                                    {group.children.length} sub-{group.children.length === 1 ? "category" : "categories"}
+                                                </span>
+                                            </div>
+                                            <span className={cn(
+                                                "font-bold font-mono tabular-nums",
+                                                isGroupZero ? "text-muted-foreground font-normal" : group.groupBalance > 0 ? "text-green-600" : "text-red-600"
+                                            )}>
+                                                {formatCurrency(group.groupBalance)}
+                                            </span>
+                                        </div>
+                                    </AccordionTrigger>
+                                    <AccordionContent>
+                                        <div className="pl-3 sm:pl-5 border-l-2 border-primary/20 space-y-1">
+                                            <Accordion type="single" collapsible className="w-full">
+                                                <AccordionItem value={`sub-direct-${idx}`}>
+                                                    <AccordionTrigger className="hover:no-underline py-2.5 text-xs">
+                                                        <div className="flex justify-between w-full pr-3 font-medium">
+                                                            <span className={cn(isDirectZero && "text-muted-foreground")}>
+                                                                ↳ {group.name} (Direct Entries)
+                                                            </span>
+                                                            <span className={cn(
+                                                                "font-bold font-mono tabular-nums",
+                                                                isDirectZero ? "text-muted-foreground font-normal" : group.balance > 0 ? "text-green-600" : "text-red-600"
+                                                            )}>
+                                                                {formatCurrency(group.balance)}
+                                                            </span>
+                                                        </div>
+                                                    </AccordionTrigger>
+                                                    <AccordionContent>
+                                                        {renderPassbookTable(group)}
+                                                    </AccordionContent>
+                                                </AccordionItem>
+
+                                                {group.children.map((child, cIdx) => {
+                                                    const isChildZero = Math.abs(child.balance) < 0.01;
+                                                    return (
+                                                        <AccordionItem key={`sub-${idx}-${cIdx}`} value={`sub-${idx}-${cIdx}`}>
+                                                            <AccordionTrigger className="hover:no-underline py-2.5 text-xs">
+                                                                <div className="flex justify-between w-full pr-3 font-medium">
+                                                                    <span className={cn(isChildZero && "text-muted-foreground")}>
+                                                                        ↳ {child.name}
+                                                                    </span>
+                                                                    <span className={cn(
+                                                                        "font-bold font-mono tabular-nums",
+                                                                        isChildZero ? "text-muted-foreground font-normal" : child.balance > 0 ? "text-green-600" : "text-red-600"
+                                                                    )}>
+                                                                        {formatCurrency(child.balance)}
+                                                                    </span>
+                                                                </div>
+                                                            </AccordionTrigger>
+                                                            <AccordionContent>
+                                                                {renderPassbookTable(child)}
+                                                            </AccordionContent>
+                                                        </AccordionItem>
+                                                    );
+                                                })}
+                                            </Accordion>
+                                        </div>
+                                    </AccordionContent>
+                                </AccordionItem>
+                            );
+                        })}
                     </Accordion>
                 </CardContent>
+
+                {/* Dialog to Organize Main Categories & Sub-Categories */}
+                <Dialog open={isGroupingDialogOpen} onOpenChange={setIsGroupingDialogOpen}>
+                    <DialogContent className="sm:max-w-[520px] max-h-[85vh] overflow-y-auto">
+                        <DialogHeader>
+                            <DialogTitle className="flex items-center gap-2 text-base">
+                                <FolderTree className="h-4 w-4 text-primary" />
+                                Organize Post Bank Main &amp; Sub-Categories
+                            </DialogTitle>
+                            <DialogDescription className="text-xs">
+                                Assign sub-categories under any Main Category (for example, placing Jayaram Treatment, SLR Retirement - Jan 2026, Onam Celebration 2026, etc. under Staff Club Accounts).
+                            </DialogDescription>
+                        </DialogHeader>
+
+                        <div className="space-y-2.5 py-2">
+                            {s.postBankAccordionData.map(item => {
+                                const currentSelection = draftParentMap[item.name] || "__MAIN__";
+                                // Available Main Categories are those currently set to "__MAIN__" (excluding this item itself)
+                                const availableParents = s.postBankAccordionData.filter(
+                                    candidate =>
+                                        candidate.name !== item.name &&
+                                        (!draftParentMap[candidate.name] || draftParentMap[candidate.name] === "__MAIN__")
+                                );
+                                return (
+                                    <div
+                                        key={`group-row-${item.name}`}
+                                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border p-2.5 bg-muted/15"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-medium truncate">{item.name}</div>
+                                            <div className="text-[11px] text-muted-foreground font-mono">
+                                                Balance: {formatCurrency(item.balance)}
+                                            </div>
+                                        </div>
+                                        <div className="w-full sm:w-[230px] shrink-0">
+                                            <Select
+                                                value={currentSelection}
+                                                onValueChange={val =>
+                                                    setDraftParentMap(prev => ({
+                                                        ...prev,
+                                                        [item.name]: val,
+                                                    }))
+                                                }
+                                            >
+                                                <SelectTrigger className="h-8 text-xs">
+                                                    <SelectValue />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="__MAIN__" className="text-xs font-semibold">
+                                                        Main Category (Top-Level)
+                                                    </SelectItem>
+                                                    {availableParents.map(parent => (
+                                                        <SelectItem
+                                                            key={`parent-opt-${item.name}-${parent.name}`}
+                                                            value={parent.name}
+                                                            className="text-xs"
+                                                        >
+                                                            ↳ Under {parent.name}
+                                                        </SelectItem>
+                                                    ))}
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setIsGroupingDialogOpen(false)}
+                                disabled={isSavingGrouping}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                onClick={handleSaveGrouping}
+                                disabled={isSavingGrouping}
+                            >
+                                {isSavingGrouping ? "Saving..." : "Save Grouping"}
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
+
+                <Dialog open={isSubFundDialogOpen} onOpenChange={setIsSubFundDialogOpen}>
+                    <DialogContent className="sm:max-w-[440px]">
+                        <DialogHeader>
+                            <DialogTitle className="flex items-center gap-2 text-base">
+                                <ArrowRightLeft className="h-4 w-4 text-primary" />
+                                Move / Settle Post Bank Sub-Fund Balance
+                            </DialogTitle>
+                            <DialogDescription className="text-xs">
+                                Reallocate balance between Post Bank sub-funds (e.g., cover a deficit from Staff Club Accounts or move a remaining balance into Staff Club Accounts) without changing the overall Post Bank balance ({formatCurrency(s.closingBalance)}).
+                            </DialogDescription>
+                        </DialogHeader>
+
+                        <div className="space-y-3 py-2">
+                            <div className="space-y-1.5">
+                                <Label className="text-xs">From Sub-Fund (Debit)</Label>
+                                <Select value={moveFromSubFund} onValueChange={setMoveFromSubFund}>
+                                    <SelectTrigger className="h-9 text-xs">
+                                        <SelectValue placeholder="Select source sub-fund" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {s.postBankAccordionData.map(c => (
+                                            <SelectItem key={`from-${c.name}`} value={c.name} className="text-xs">
+                                                {c.parentCategory ? `↳ ${c.name} (${c.parentCategory})` : c.name} ({formatCurrency(c.balance)})
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <Label className="text-xs">To Sub-Fund (Credit)</Label>
+                                <Select value={moveToSubFund} onValueChange={setMoveToSubFund}>
+                                    <SelectTrigger className="h-9 text-xs">
+                                        <SelectValue placeholder="Select destination sub-fund" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {s.postBankAccordionData.map(c => (
+                                            <SelectItem key={`to-${c.name}`} value={c.name} className="text-xs">
+                                                {c.parentCategory ? `↳ ${c.name} (${c.parentCategory})` : c.name} ({formatCurrency(c.balance)})
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs">Amount (₹)</Label>
+                                    <Input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        placeholder="0.00"
+                                        className="h-9 text-xs font-mono"
+                                        value={moveAmount}
+                                        onChange={e => setMoveAmount(e.target.value)}
+                                    />
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label className="text-xs">Date</Label>
+                                    <Input
+                                        type="date"
+                                        className="h-9 text-xs"
+                                        value={moveDate}
+                                        onChange={e => setMoveDate(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                                <Label className="text-xs">Description / Note</Label>
+                                <Input
+                                    type="text"
+                                    placeholder={
+                                        moveFromSubFund && moveToSubFund
+                                            ? `Moved from ${moveFromSubFund} to ${moveToSubFund}`
+                                            : "Internal sub-fund balance settlement"
+                                    }
+                                    className="h-9 text-xs"
+                                    value={moveDescription}
+                                    onChange={e => setMoveDescription(e.target.value)}
+                                />
+                            </div>
+
+                            {moveFromSubFund && moveToSubFund && Number(moveAmount) > 0 && (() => {
+                                const fromObj = s.postBankAccordionData.find(c => c.name === moveFromSubFund);
+                                const toObj = s.postBankAccordionData.find(c => c.name === moveToSubFund);
+                                const amt = Number(moveAmount) || 0;
+                                const nextFromBal = (fromObj?.balance || 0) - amt;
+                                const nextToBal = (toObj?.balance || 0) + amt;
+                                return (
+                                    <div className="rounded-md border bg-muted/30 p-2.5 text-xs space-y-1">
+                                        <div className="font-medium text-muted-foreground mb-1">Balance Preview After Move:</div>
+                                        <div className="flex justify-between">
+                                            <span>{moveFromSubFund}:</span>
+                                            <span className="font-mono tabular-nums">
+                                                {formatCurrency(fromObj?.balance || 0)} →{" "}
+                                                <strong className={cn(Math.abs(nextFromBal) < 0.01 ? "text-muted-foreground" : nextFromBal < 0 ? "text-red-600" : "text-green-600")}>
+                                                    {formatCurrency(nextFromBal)}
+                                                </strong>
+                                            </span>
+                                        </div>
+                                        <div className="flex justify-between">
+                                            <span>{moveToSubFund}:</span>
+                                            <span className="font-mono tabular-nums">
+                                                {formatCurrency(toObj?.balance || 0)} →{" "}
+                                                <strong className={cn(Math.abs(nextToBal) < 0.01 ? "text-muted-foreground" : nextToBal < 0 ? "text-red-600" : "text-green-600")}>
+                                                    {formatCurrency(nextToBal)}
+                                                </strong>
+                                            </span>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
+                        </div>
+
+                        <DialogFooter className="gap-2 sm:gap-0">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setIsSubFundDialogOpen(false)}
+                                disabled={isSavingSubFundMove}
+                            >
+                                Cancel
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                onClick={handleSaveSubFundMove}
+                                disabled={isSavingSubFundMove}
+                            >
+                                {isSavingSubFundMove ? "Moving..." : "Confirm Move"}
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
             </Card>
         )}
 

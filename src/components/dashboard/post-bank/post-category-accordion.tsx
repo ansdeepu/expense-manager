@@ -47,6 +47,11 @@ function CategoryAccordionItem({
         const normCat = (category.name || "").trim().toLowerCase();
         const filteredTxs = transactions
             .filter(t => {
+                if (t.isSubFundTransfer) {
+                    const fromSub = (t.fromSubcategory || "").trim().toLowerCase();
+                    const toSub = (t.toSubcategory || "").trim().toLowerCase();
+                    return fromSub === normCat || toSub === normCat;
+                }
                 const tSub = (t.subcategory || "").trim().toLowerCase();
                 const tCat = (t.category || "").trim().toLowerCase();
                 const itemMatch = Array.isArray(t.items) && t.items.some(
@@ -72,7 +77,17 @@ function CategoryAccordionItem({
             let debit: number | null = null;
             let effect = 0;
 
-            if (t.type === 'income' && t.accountId === accountId) {
+            if (t.isSubFundTransfer) {
+                const fromSub = (t.fromSubcategory || "").trim().toLowerCase();
+                const toSub = (t.toSubcategory || "").trim().toLowerCase();
+                if (toSub === normCat) {
+                    credit = t.amount;
+                    effect = t.amount;
+                } else if (fromSub === normCat) {
+                    debit = t.amount;
+                    effect = -t.amount;
+                }
+            } else if (t.type === 'income' && t.accountId === accountId) {
                 credit = t.amount;
                 effect = t.amount;
             } else if (t.type === 'expense' && t.accountId === accountId) {
@@ -105,13 +120,19 @@ function CategoryAccordionItem({
     }, [transactions, category.name, accountId]);
 
     const categoryBalance = totalCredit - totalDebit;
+    const isZeroBalance = Math.abs(categoryBalance) < 0.01;
 
     return (
         <AccordionItem value={category.id}>
             <AccordionTrigger>
                 <div className="flex w-full items-center justify-between">
-                    <span className="font-semibold text-base">{category.name}</span>
-                    <span className={cn("font-bold text-lg", categoryBalance >= 0 ? 'text-green-600' : 'text-red-600')}>
+                    <span className={cn("font-semibold text-base", isZeroBalance && "text-muted-foreground font-normal")}>
+                        {category.name}
+                    </span>
+                    <span className={cn(
+                        "font-bold text-lg",
+                        isZeroBalance ? "text-muted-foreground font-medium" : categoryBalance > 0 ? "text-green-600" : "text-red-600"
+                    )}>
                         {formatCurrency(categoryBalance)}
                     </span>
                 </div>

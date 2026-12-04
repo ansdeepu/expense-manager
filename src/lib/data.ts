@@ -58,6 +58,9 @@ export type Transaction = {
   loanTransactionId?: string; // Link to the specific transaction in a loan document
   items?: TransactionItem[];
   frequency?: 'regular' | 'occasional';
+  isSubFundTransfer?: boolean;
+  fromSubcategory?: string;
+  toSubcategory?: string;
 };
 
 export type SubCategory = {
@@ -67,6 +70,7 @@ export type SubCategory = {
   amount?: number;
   frequency?: 'monthly' | 'occasional';
   selectedMonths?: string[];
+  parentCategory?: string;
 }
 
 export type Category = {

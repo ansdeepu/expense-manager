@@ -526,7 +526,7 @@ export function AccountInspectorDialog({
         let outflow = 0;
 
         transactions.forEach((t) => {
-          if (!t || !t.date) return;
+          if (!t || !t.date || t.isSubFundTransfer) return;
           const d = new Date(t.date);
           if (!isValid(d)) return;
           const amt = Number(t.amount) || 0;

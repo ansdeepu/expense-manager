@@ -401,6 +401,7 @@ export default function TransactionsPage(props: {
     const creditCardIds = accounts.filter(acc => acc.type === 'card').map(acc => acc.id);
     
     const viewTransactions = allTransactions.filter(t => {
+        if (t.isSubFundTransfer) return false;
         const fromAccountIsWallet = t.fromAccountId === 'cash-wallet' || t.fromAccountId === 'digital-wallet';
         const toAccountIsWallet = t.toAccountId === 'cash-wallet' || t.toAccountId === 'digital-wallet';
         
