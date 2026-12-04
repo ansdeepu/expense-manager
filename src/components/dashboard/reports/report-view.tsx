@@ -85,9 +85,14 @@ export function ReportView({
   onOpenInspector?: () => void,
  }) {
   const getCategoryType = useMemo(() => (catName: string) => {
-      const mainCat = categories.find(c => c && c.name === catName);
+      const norm = (catName || "").trim().toLowerCase();
+      const mainCat = categories.find(c => c && c.name?.trim().toLowerCase() === norm);
       if (mainCat) return mainCat.type;
-      const parentCat = categories.find(c => c && c.subcategories?.some(s => s.name === catName));
+      const incomeParent = categories.find(
+        c => c && c.type === "income" && c.subcategories?.some(s => s.name?.trim().toLowerCase() === norm)
+      );
+      if (incomeParent) return incomeParent.type;
+      const parentCat = categories.find(c => c && c.subcategories?.some(s => s.name?.trim().toLowerCase() === norm));
       return parentCat?.type;
   }, [categories]);
 
@@ -205,17 +210,31 @@ export function ReportView({
         if (!isRelated) return;
 
         if (t.accountId === accountId) {
+            const normAccName = accountName.trim().toLowerCase();
+            const resolveSecondaryCatLabel = (rawCat?: string, rawSub?: string, fallback = 'Other') => {
+                const c = (rawCat || '').trim();
+                const s = (rawSub || '').trim();
+                if (s && (!c || c.toLowerCase() === normAccName)) {
+                    return s;
+                }
+                return c || s || fallback;
+            };
+
             if (t.type === 'income') {
-                allAccountIncomeDetails[t.category || 'Other'] = (allAccountIncomeDetails[t.category || 'Other'] || 0) + t.amount;
+                const label = resolveSecondaryCatLabel(t.category, t.subcategory, 'Other');
+                allAccountIncomeDetails[label] = (allAccountIncomeDetails[label] || 0) + t.amount;
             }
             if (t.type === 'expense') {
                 if (t.items && t.items.length > 0) {
                     t.items.forEach(item => {
-                        const catName = item.category || categories.find(c => c && c.id === item.categoryId)?.name || 'Other';
-                        allAccountExpenseDetails[catName] = (allAccountExpenseDetails[catName] || 0) + (Number(item.amount) || 0);
+                        const rawCat = item.category || categories.find(c => c && c.id === item.categoryId)?.name;
+                        const label = resolveSecondaryCatLabel(rawCat, item.subcategory, 'Other');
+                        allAccountExpenseDetails[label] = (allAccountExpenseDetails[label] || 0) + (Number(item.amount) || 0);
                     });
                 } else {
-                    allAccountExpenseDetails[t.category || 'Other'] = (allAccountExpenseDetails[t.category || 'Other'] || 0) + t.amount;
+                    const rawCat = t.category || categories.find(c => c && c.id === t.categoryId)?.name;
+                    const label = resolveSecondaryCatLabel(rawCat, t.subcategory, 'Other');
+                    allAccountExpenseDetails[label] = (allAccountExpenseDetails[label] || 0) + t.amount;
                 }
             }
         }
@@ -270,34 +289,103 @@ export function ReportView({
     const incomeCategories = categories.filter(c => c && c.type === 'income');
     const bankExpenseCategories = categories.filter(c => c && c.type === 'bank-expense');
     
-    const postBankCat = categories.find(c => c && c.name.toLowerCase() === 'post bank');
-    const postBankSubcategories = postBankCat?.subcategories?.map(s => s.name) || [];
+    // Merge subcategories from ALL "Post Bank" category documents (across income, bank-expense, and expense)
+    const postBankCats = categories.filter(
+        c => c && c.name && c.name.trim().toLowerCase() === 'post bank'
+    );
+    const subcatMap = new Map<string, string>();
+    postBankCats.forEach(catDoc => {
+        (catDoc.subcategories || []).forEach(s => {
+            const clean = (s?.name || '').trim();
+            if (clean && !subcatMap.has(clean.toLowerCase())) {
+                subcatMap.set(clean.toLowerCase(), clean);
+            }
+        });
+    });
+
+    // Also include any subcategory directly used on Post Bank transactions so no transaction is ever orphaned
+    if (isPostBank) {
+        transactions.forEach(t => {
+            if (!t) return;
+            const isRelated = t.accountId === accountId || t.fromAccountId === accountId || t.toAccountId === accountId;
+            if (!isRelated) return;
+            const addCandidate = (raw?: string) => {
+                const clean = (raw || '').trim();
+                if (clean && clean.toLowerCase() !== 'post bank' && clean.toLowerCase() !== 'loan' && !subcatMap.has(clean.toLowerCase())) {
+                    subcatMap.set(clean.toLowerCase(), clean);
+                }
+            };
+            if (t.subcategory) addCandidate(t.subcategory);
+            else if (t.category && t.category.trim().toLowerCase() !== 'post bank') addCandidate(t.category);
+            if (Array.isArray(t.items)) {
+                t.items.forEach(item => {
+                    if (item?.subcategory) addCandidate(item.subcategory);
+                    else if (item?.category && item.category.trim().toLowerCase() !== 'post bank') addCandidate(item.category);
+                });
+            }
+        });
+    }
+
+    const postBankSubcategories = Array.from(subcatMap.values());
 
     const combinedPostBankCategories = postBankSubcategories.length > 0 
         ? postBankSubcategories
         : Array.from(new Set([
-            ...bankExpenseCategories.map(c => c.name), 
-            ...incomeCategories.map(c => c.name)
+            ...bankExpenseCategories.map(c => c.name?.trim()).filter(Boolean), 
+            ...incomeCategories.map(c => c.name?.trim()).filter(Boolean)
         ])).filter(name => name && name.toLowerCase() !== 'post bank');
 
     const postBankAccordionData = isPostBank ? combinedPostBankCategories.map(cat => {
-        const filteredTxs = transactions.filter(t => 
-            t && (t.accountId === accountId || t.fromAccountId === accountId || t.toAccountId === accountId) && 
-            (t.subcategory === cat || t.category === cat || (t.description && t.description.toLowerCase().includes(cat.toLowerCase())))
-        ).sort((a, b) => {
-            const dateA = a.date ? new Date(a.date).getTime() : 0;
-            const dateB = b.date ? new Date(b.date).getTime() : 0;
-            return dateA - dateB;
-        });
+        const normCat = cat.trim().toLowerCase();
+
+        const getTxMatchAmount = (t: Transaction): { matched: boolean; amount: number } => {
+            if (!t) return { matched: false, amount: 0 };
+            const isRelated = t.accountId === accountId || t.fromAccountId === accountId || t.toAccountId === accountId;
+            if (!isRelated) return { matched: false, amount: 0 };
+
+            if (Array.isArray(t.items) && t.items.length > 0 && t.type === 'expense' && t.accountId === accountId) {
+                const matchingItems = t.items.filter(item => {
+                    const iSub = (item?.subcategory || '').trim().toLowerCase();
+                    const iCat = (item?.category || '').trim().toLowerCase();
+                    return iSub === normCat || iCat === normCat;
+                });
+                if (matchingItems.length > 0) {
+                    const sum = matchingItems.reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
+                    return { matched: true, amount: sum };
+                }
+            }
+
+            const tSub = (t.subcategory || '').trim().toLowerCase();
+            const tCat = (t.category || '').trim().toLowerCase();
+            if (tSub === normCat || tCat === normCat) {
+                return { matched: true, amount: Number(t.amount) || 0 };
+            }
+
+            if (!tSub && (t.description || '').toLowerCase().includes(normCat)) {
+                return { matched: true, amount: Number(t.amount) || 0 };
+            }
+
+            return { matched: false, amount: 0 };
+        };
+
+        const filteredTxs = transactions
+            .map(t => ({ tx: t, match: getTxMatchAmount(t) }))
+            .filter(entry => entry.match.matched)
+            .sort((a, b) => {
+                const dateA = a.tx.date ? new Date(a.tx.date).getTime() : 0;
+                const dateB = b.tx.date ? new Date(b.tx.date).getTime() : 0;
+                return dateA - dateB;
+            });
 
         let runningBalance = 0, creditTotal = 0, debitTotal = 0;
-        const txsWithDetails = filteredTxs.map(t => {
+        const txsWithDetails = filteredTxs.map(({ tx: t, match }) => {
+            const matchedAmt = match.amount;
             let credit = 0, debit = 0, effect = 0;
-            if (t.type === 'income' && t.accountId === accountId) { credit = t.amount; effect = t.amount; }
-            else if (t.type === 'expense' && t.accountId === accountId) { debit = t.amount; effect = -t.amount; }
+            if (t.type === 'income' && t.accountId === accountId) { credit = matchedAmt; effect = matchedAmt; }
+            else if (t.type === 'expense' && t.accountId === accountId) { debit = matchedAmt; effect = -matchedAmt; }
             else if (t.type === 'transfer') {
-                if (t.toAccountId === accountId) { credit = t.amount; effect = t.amount; }
-                if (t.fromAccountId === accountId) { debit = t.amount; effect = -t.amount; }
+                if (t.toAccountId === accountId) { credit = matchedAmt; effect = matchedAmt; }
+                if (t.fromAccountId === accountId) { debit = matchedAmt; effect = -matchedAmt; }
             }
             creditTotal += credit; debitTotal += debit; runningBalance += effect;
             return { ...t, credit: credit || null, debit: debit || null, balance: runningBalance };
@@ -316,7 +404,7 @@ export function ReportView({
         allAccountIncomeDetails, allAccountExpenseDetails, totalTransferCredit, totalTransferDebit,
         postBankAccordionData, totalPostBankCredit, totalPostBankDebit, totalPostBankBalance
     };
-  }, [isPrimaryReport, accountId, transactions, categories, monthStart, monthEnd, isPostBank]);
+  }, [isPrimaryReport, accountId, accountName, transactions, categories, monthStart, monthEnd, isPostBank]);
 
   const monthlyTransactions = useMemo(() => {
     return transactions.filter(t => {
@@ -657,18 +745,18 @@ export function ReportView({
                 </CardHeader>
                 <CardContent className="pt-4">
                     
-                    {/* Income Categories Summary */}
+                    {/* Post Bank Sub-Funds Summary */}
                     <div className="mb-6">
-                       <h4 className="text-xs font-semibold text-green-600 border-b pb-2 mb-2">Income Categories Summary</h4>
+                       <h4 className="text-xs font-semibold text-green-600 border-b pb-2 mb-2">Income &amp; Sub-Fund Categories Summary</h4>
                        <Table className="text-xs">
                            <TableHeader><TableRow><TableHead>Category</TableHead><TableHead className="text-right">Credit</TableHead><TableHead className="text-right">Debit</TableHead><TableHead className="text-right">Balance</TableHead></TableRow></TableHeader>
                            <TableBody>
-                              {s.postBankAccordionData.filter(cat => getCategoryType(cat.name) === 'income').map(cat => (
+                              {s.postBankAccordionData.map(cat => (
                                  <TableRow key={cat.name}>
                                      <TableCell className="font-medium">{cat.name}</TableCell>
                                      <TableCell className="text-right font-mono tabular-nums text-green-600">{formatCurrency(cat.totalCredit)}</TableCell>
                                      <TableCell className="text-right font-mono tabular-nums text-red-600">{formatCurrency(cat.totalDebit)}</TableCell>
-                                     <TableCell className="text-right font-mono tabular-nums">{formatCurrency(cat.balance)}</TableCell>
+                                     <TableCell className={cn("text-right font-mono tabular-nums font-medium", cat.balance < 0 && "text-red-600")}>{formatCurrency(cat.balance)}</TableCell>
                                  </TableRow>
                               ))}
                            </TableBody>

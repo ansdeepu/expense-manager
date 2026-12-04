@@ -372,41 +372,81 @@ export function PeriodComparisonView({
       } else {
         // Secondary account
         if (t.accountId === selectedAccountId) {
+          const normAccName = (selectedAccount?.name || "").trim().toLowerCase();
+          const resolveSecEntry = (
+            rawCat?: string,
+            rawSub?: string,
+            fallbackCat = "Other"
+          ) => {
+            const c = (rawCat || "").trim();
+            const s = (rawSub || "").trim();
+            if (s && (!c || c.toLowerCase() === normAccName)) {
+              return {
+                cat: s,
+                sub: (t.description || "").trim() || s,
+              };
+            }
+            return {
+              cat: c || s || fallbackCat,
+              sub: s || (t.description || "").trim() || fallbackCat,
+            };
+          };
+
           if (t.type === "income") {
-            const cat =
+            const rawCat =
               t.category ||
               (t.categoryId
                 ? categories.find((c) => c && c.id === t.categoryId)?.name
-                : undefined) ||
-              "Other Income";
-            const sub = t.subcategory || t.description || "Direct Credit";
+                : undefined);
+            const { cat, sub } = resolveSecEntry(
+              rawCat,
+              t.subcategory,
+              "Other Income"
+            );
             addEntry(incCatMap, cat, sub, mIdx, amt);
           } else if (t.type === "expense") {
             const items =
               t.items && t.items.length > 0
-                ? t.items.map((item) => ({
-                    cat:
+                ? t.items.map((item) => {
+                    const rawCat =
                       item.category ||
                       (item.categoryId
                         ? categories.find((c) => c && c.id === item.categoryId)
                             ?.name
-                        : undefined) ||
-                      "Other Expense",
-                    sub: item.subcategory || item.description || "Expense",
-                    amount: Number(item.amount) || 0,
-                  }))
+                        : undefined);
+                    const { cat } = resolveSecEntry(
+                      rawCat,
+                      item.subcategory,
+                      "Other Expense"
+                    );
+                    return {
+                      cat,
+                      sub:
+                        (item.description || "").trim() ||
+                        (item.subcategory || "").trim() ||
+                        "Expense",
+                      amount: Number(item.amount) || 0,
+                    };
+                  })
                 : [
-                    {
-                      cat:
+                    (() => {
+                      const rawCat =
                         t.category ||
                         (t.categoryId
                           ? categories.find((c) => c && c.id === t.categoryId)
                               ?.name
-                          : undefined) ||
-                        "Other Expense",
-                      sub: t.subcategory || t.description || "Expense",
-                      amount: amt,
-                    },
+                          : undefined);
+                      const { cat, sub } = resolveSecEntry(
+                        rawCat,
+                        t.subcategory,
+                        "Other Expense"
+                      );
+                      return {
+                        cat,
+                        sub,
+                        amount: amt,
+                      };
+                    })(),
                   ];
             items.forEach((entry) => {
               addEntry(expCatMap, entry.cat, entry.sub, mIdx, entry.amount);

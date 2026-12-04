@@ -44,12 +44,23 @@ function CategoryAccordionItem({
     accountId: string | undefined;
 }) {
     const { categoryTransactionsWithRunningBalance, totalCredit, totalDebit } = useMemo(() => {
+        const normCat = (category.name || "").trim().toLowerCase();
         const filteredTxs = transactions
-            .filter(t => 
-                t.subcategory === category.name || 
-                t.category === category.name ||
-                (t.description && t.description.toLowerCase().includes(category.name.toLowerCase()))
-            )
+            .filter(t => {
+                const tSub = (t.subcategory || "").trim().toLowerCase();
+                const tCat = (t.category || "").trim().toLowerCase();
+                const itemMatch = Array.isArray(t.items) && t.items.some(
+                    item =>
+                        (item?.subcategory || "").trim().toLowerCase() === normCat ||
+                        (item?.category || "").trim().toLowerCase() === normCat
+                );
+                return (
+                    tSub === normCat ||
+                    tCat === normCat ||
+                    itemMatch ||
+                    (!tSub && t.description && t.description.toLowerCase().includes(normCat))
+                );
+            })
             .sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()); // Chronological order
 
         let runningBalance = 0;
