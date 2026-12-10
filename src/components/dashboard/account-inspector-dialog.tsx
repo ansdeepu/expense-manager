@@ -265,9 +265,10 @@ export function AccountInspectorDialog({
     const creditCardIds = new Set(
       accounts.filter((a) => a.type === "card").map((a) => a.id)
     );
-    const sbiCardId = accounts.find(
-      (a) => a.type === "card" && a.name.toLowerCase().includes("sbi")
-    )?.id;
+    const sbiCardId =
+      (accounts.find((a) => a.type === "card" && a.isPrimary) ||
+        accounts.find((a) => a.type === "card" && a.name.toLowerCase().includes("sbi")) ||
+        accounts.find((a) => a.type === "card"))?.id;
 
     const isPrimaryCashAccount = (id?: string) =>
       id === primaryAccount?.id ||

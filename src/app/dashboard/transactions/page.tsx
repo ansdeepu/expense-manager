@@ -650,7 +650,10 @@ export default function TransactionsPage(props: {
     setIsDetailsDialogOpen(true);
   };
   
-  const primaryCreditCard = accounts.find(acc => acc.type === 'card' && acc.name.toLowerCase().includes('sbi'));
+  const primaryCreditCard =
+    accounts.find(acc => acc.type === 'card' && acc.isPrimary) ||
+    accounts.find(acc => acc.type === 'card' && acc.name.toLowerCase().includes('sbi')) ||
+    accounts.find(acc => acc.type === 'card');
   const otherCreditCards = accounts.filter(acc => acc.type === 'card' && acc.id !== primaryCreditCard?.id);
   const otherBankAccounts = accounts.filter(acc => acc.type !== 'card' && !acc.isPrimary);
 
@@ -743,7 +746,7 @@ export default function TransactionsPage(props: {
                             </div>
                             {primaryCreditCard && (
                                 <div className="space-y-1">
-                                    <Label className="text-[10px] uppercase tracking-wider text-muted-foreground whitespace-nowrap">SBI Credit Card</Label>
+                                    <Label className="text-[10px] uppercase tracking-wider text-muted-foreground whitespace-nowrap truncate block" title={primaryCreditCard.name}>{primaryCreditCard.name || 'Credit Card'}</Label>
                                     <div className="font-mono text-sm font-semibold cursor-pointer hover:underline" onClick={(e) => { e.stopPropagation(); handleAccountClick(primaryCreditCard); }}>{formatCurrency(primaryCardAvailable)}</div>
                                     <Input
                                         type="number"

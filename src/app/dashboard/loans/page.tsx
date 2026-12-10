@@ -138,7 +138,13 @@ export default function LoansPage() {
 
   const primaryAccount = useMemo(() => accountsWithBalance.find(a => a.isPrimary), [accountsWithBalance]);
   const creditCards = useMemo(() => accountsWithBalance.filter(acc => acc.type === 'card'), [accountsWithBalance]);
-  const sbiCard = useMemo(() => creditCards.find(c => c.name.toLowerCase().includes('sbi')), [creditCards]);
+  const sbiCard = useMemo(
+    () =>
+      creditCards.find((c) => c.isPrimary) ||
+      creditCards.find((c) => c.name.toLowerCase().includes("sbi")) ||
+      creditCards[0],
+    [creditCards]
+  );
   
   const otherBanks = useMemo(() => accountsWithBalance.filter(a => 
     !a.isPrimary && (

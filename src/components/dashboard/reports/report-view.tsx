@@ -179,7 +179,13 @@ export function ReportView({
 
   const primaryAccount = useMemo(() => accounts.find(a => a && a.isPrimary), [accounts]);
   const creditCardIds = useMemo(() => new Set(accounts.filter(a => a && a.type === 'card').map(a => a.id)), [accounts]);
-  const sbiCardId = useMemo(() => accounts.find(a => a && a.name?.toLowerCase().includes('sbi') && a.type === 'card')?.id, [accounts]);
+  const sbiCardId = useMemo(
+    () =>
+      (accounts.find(a => a && a.type === 'card' && a.isPrimary) ||
+        accounts.find(a => a && a.name?.toLowerCase().includes('sbi') && a.type === 'card') ||
+        accounts.find(a => a && a.type === 'card'))?.id,
+    [accounts]
+  );
 
   const accountInfo = useMemo(() => accounts.find(a => a && a.id === accountId), [accounts, accountId]);
   const accountName = accountInfo?.name || 'Account';

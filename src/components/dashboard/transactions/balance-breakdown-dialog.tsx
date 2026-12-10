@@ -94,7 +94,7 @@ export function BalanceBreakdownDialog({
             {primaryCreditCard && (
                 <Card>
                     <CardHeader className="flex flex-row items-center justify-between pb-2 space-y-0">
-                        <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">SBI Credit Card</CardTitle>
+                        <CardTitle className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{primaryCreditCard.name || "Credit Card"}</CardTitle>
                         <CreditCard className="h-4 w-4 text-red-500" />
                     </CardHeader>
                     <CardContent>
