@@ -713,14 +713,14 @@ export function LoanList({
     let otherPartyName: string | undefined;
     let otherPartyAccountIdForTransfer: string | undefined;
     
-    const currentPrimaryCreditCard = accounts.find(acc => acc.type === 'card' && acc.name.toLowerCase().includes('sbi'));
-    const currentOtherAccounts = accounts.filter(a => (!a.isPrimary && a.type !== 'card') || (currentPrimaryCreditCard && a.id === currentPrimaryCreditCard.id));
+    const currentOtherAccounts = accounts.filter(a => !a.isPrimary || a.type === 'card');
     
     const allLoanParties: (Loan | Omit<Account, "balance">)[] = [
       ...loans,
       ...currentOtherAccounts
     ];
 
+    let isSelectedCreditCard = false;
     if (isNewPerson) {
       otherPartyName = personName;
       otherPartyAccountIdForTransfer = `loan-virtual-account-${otherPartyName.replace(/\s+/g, '-')}`;
@@ -733,6 +733,7 @@ export function LoanList({
             } else if ('name' in existingParty) {
                 otherPartyName = existingParty.name;
                 otherPartyAccountIdForTransfer = existingParty.id;
+                isSelectedCreditCard = existingParty.type === 'card';
             }
         }
     }
@@ -755,22 +756,24 @@ export function LoanList({
     try {
       const batch = writeBatch(db);
   
-      let loanDocRef;
-      let existingLoan = loans.find(l => l.personName.toLowerCase() === otherPartyName?.toLowerCase() && l.type === loanType);
-      
-      if (existingLoan) {
-        loanDocRef = doc(db, "loans", existingLoan.id);
-        const existingTransactions = existingLoan.transactions || [];
-        batch.update(loanDocRef, { transactions: [...existingTransactions, newLoanTransaction] });
-      } else {
-        loanDocRef = doc(collection(db, "loans"));
-        const newLoanData = {
-          userId: user.uid,
-          personName: otherPartyName,
-          type: loanType,
-          transactions: [newLoanTransaction]
-        };
-        batch.set(loanDocRef, newLoanData);
+      if (!isSelectedCreditCard) {
+        let loanDocRef;
+        const existingLoan = loans.find(l => l.personName.toLowerCase() === otherPartyName?.toLowerCase() && l.type === loanType);
+        
+        if (existingLoan) {
+          loanDocRef = doc(db, "loans", existingLoan.id);
+          const existingTransactions = existingLoan.transactions || [];
+          batch.update(loanDocRef, { transactions: [...existingTransactions, newLoanTransaction] });
+        } else {
+          loanDocRef = doc(collection(db, "loans"));
+          const newLoanData = {
+            userId: user.uid,
+            personName: otherPartyName,
+            type: loanType,
+            transactions: [newLoanTransaction]
+          };
+          batch.set(loanDocRef, newLoanData);
+        }
       }
       
       let fromAccountId: string;
@@ -794,14 +797,14 @@ export function LoanList({
       const financialTransaction: Partial<Transaction> = {
           userId: user.uid,
           date,
-          description: description,
+          description: description || (isSelectedCreditCard ? (transactionType === 'repayment' ? `Repayment to ${otherPartyName}` : `Transfer from ${otherPartyName}`) : ''),
           amount,
           type: 'transfer',
           fromAccountId,
           toAccountId,
-          category: 'Loan',
+          category: isSelectedCreditCard ? 'Credit Card' : 'Loan',
           paymentMethod: paymentMethod,
-          loanTransactionId: newLoanTransaction.id,
+          ...(isSelectedCreditCard ? {} : { loanTransactionId: newLoanTransaction.id }),
       };
 
       const transactionRef = doc(collection(db, "transactions"));
@@ -1053,19 +1056,34 @@ export function LoanList({
   };
 
 
-  const primaryCreditCard = useMemo(() => accounts.find(acc => acc.type === 'card' && acc.name.toLowerCase().includes('sbi')), [accounts]);
+  const primaryCreditCard = useMemo(
+    () =>
+      accounts.find(acc => acc.type === 'card' && acc.isPrimary) ||
+      accounts.find(acc => acc.type === 'card' && acc.name.toLowerCase().includes('sbi')) ||
+      accounts.find(acc => acc.type === 'card'),
+    [accounts]
+  );
 
   const otherAccountsForSelect = useMemo(() => {
-    return accounts.filter(a => (!a.isPrimary && a.type !== 'card') || (primaryCreditCard && a.id === primaryCreditCard.id));
-  }, [accounts, primaryCreditCard]);
+    return accounts.filter(a => !a.isPrimary || a.type === 'card');
+  }, [accounts]);
 
   const filteredLoansForSelect = useMemo(() => {
     const accountNames = new Set(otherAccountsForSelect.map(a => a.name.toLowerCase()));
     return loans.filter(l => !accountNames.has(l.personName.toLowerCase()));
   }, [loans, otherAccountsForSelect]);
 
-  const sbiCard = useMemo(() => sortedCards.find(c => c.name.toLowerCase().includes('sbi')), [sortedCards]);
-  const otherCards = useMemo(() => sortedCards.filter(c => !c.name.toLowerCase().includes('sbi')), [sortedCards]);
+  const sbiCard = useMemo(
+    () =>
+      sortedCards.find(c => c.isPrimary) ||
+      sortedCards.find(c => c.name.toLowerCase().includes('sbi')) ||
+      sortedCards[0],
+    [sortedCards]
+  );
+  const otherCards = useMemo(
+    () => sortedCards.filter(c => c.id !== sbiCard?.id),
+    [sortedCards, sbiCard]
+  );
 
   if (loading || !clientLoaded) {
     return <Skeleton className="h-96 w-full" />;

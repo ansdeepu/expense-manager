@@ -402,9 +402,23 @@ export function ReportView({
     }
   };
 
+  const creditCardNames = useMemo(
+    () =>
+      new Set(
+        accounts
+          .filter(a => a && a.type === 'card' && a.name)
+          .map(a => a.name.trim().toLowerCase())
+      ),
+    [accounts]
+  );
+
   const allTimeLoanDetails = useMemo(() => {
     if (!loans) return [];
-    const filteredLoans = loans.filter(l => l && l.personName && !l.personName.toLowerCase().includes('sbi credit card'));
+    const filteredLoans = loans.filter(l => {
+      if (!l || !l.personName) return false;
+      const lower = l.personName.trim().toLowerCase();
+      return !lower.includes('sbi credit card') && !creditCardNames.has(lower);
+    });
 
     return filteredLoans.map(l => {
         let accountSpecificTransactions: LoanTransaction[] = [];
@@ -454,7 +468,7 @@ export function ReportView({
             transactions: txsWithRunningBalance.reverse()
         };
     }).filter(Boolean);
-  }, [loans, isPrimaryReport, primaryAccount, creditCardIds, accountId, accountName]);
+  }, [loans, isPrimaryReport, primaryAccount, creditCardIds, creditCardNames, accountId, accountName]);
 
   const loanTakenDetails = useMemo(() => {
     return allTimeLoanDetails.filter(l => l && l.type === 'taken').sort((a, b) => (b?.balance || 0) - (a?.balance || 0));
@@ -885,7 +899,9 @@ export function ReportView({
     const isInEcosystem = (accId?: string) => accId === primaryAccount?.id || accId === 'cash-wallet' || accId === 'digital-wallet' || (accId && creditCardIds.has(accId));
 
     loans.forEach(loan => {
-        if (!loan || !loan.personName || loan.personName.toLowerCase().includes('sbi credit card')) return;
+        if (!loan || !loan.personName) return;
+        const lower = loan.personName.trim().toLowerCase();
+        if (lower.includes('sbi credit card') || creditCardNames.has(lower)) return;
         (loan.transactions || []).forEach(tx => {
             if (!tx || !tx.date) return;
             const d = new Date(tx.date);
@@ -952,7 +968,7 @@ export function ReportView({
             detailsIn: aggregateDetails(transferInMap)
         }
     };
-  }, [loans, monthlyTransactions, isPrimaryReport, sbiCardId, creditCardIds, primaryAccount, accounts, monthStart, monthEnd]);
+  }, [loans, monthlyTransactions, isPrimaryReport, sbiCardId, creditCardIds, creditCardNames, primaryAccount, accounts, monthStart, monthEnd]);
 
   const monthlyReport = useMemo(() => {
     const data: ReportData = { totalIncome: 0, totalExpense: 0, incomeByCategory: {}, expenseByCategory: {}, regularExpenseByCategory: {}, occasionalExpenseByCategory: {}, totalRegularExpense: 0, totalOccasionalExpense: 0, totalIncomeBudget: 0, totalExpenseBudget: 0, totalRegularBudget: 0, totalOccasionalBudget: 0 };

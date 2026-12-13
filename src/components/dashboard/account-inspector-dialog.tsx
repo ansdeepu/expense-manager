@@ -357,11 +357,18 @@ export function AccountInspectorDialog({
       let repTransferIn = 0;
       let repTransferOut = 0;
 
+      const creditCardNames = new Set(
+        accounts
+          .filter((a) => a.type === "card" && a.name)
+          .map((a) => a.name.trim().toLowerCase())
+      );
+
       loans.forEach((loan) => {
         if (
           !loan ||
           !loan.personName ||
-          loan.personName.toLowerCase().includes("sbi credit card")
+          loan.personName.toLowerCase().includes("sbi credit card") ||
+          creditCardNames.has(loan.personName.trim().toLowerCase())
         )
           return;
         (loan.transactions || []).forEach((lt) => {
@@ -683,8 +690,15 @@ export function AccountInspectorDialog({
       }
     });
 
+    const creditCardNamesForSync = new Set(
+      accounts
+        .filter((a) => a.type === "card" && a.name)
+        .map((a) => a.name.trim().toLowerCase())
+    );
+
     loanTxMap.forEach(({ loan, lt }, ltId) => {
-      if (loan.personName?.toLowerCase().includes("sbi credit card")) return;
+      const lowerName = (loan.personName || "").trim().toLowerCase();
+      if (lowerName.includes("sbi credit card") || creditCardNamesForSync.has(lowerName)) return;
       if (!ledgerByLoanTxId.has(ltId)) {
         loanSyncIssues.push({
           id: `unlinked-loan-${ltId}`,
