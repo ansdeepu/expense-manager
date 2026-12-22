@@ -217,128 +217,166 @@ export function TransactionTable({
               const isMultiItem = Boolean(t.items && t.items.length > 0);
               const slNo = (currentPage - 1) * itemsPerPage + index + 1;
 
+              if (isMultiItem) {
+                return (
+                  <React.Fragment key={t.id}>
+                    <TableRow className="hover:bg-muted/50 border-b-0">
+                      <TableCell className="py-2 text-xs align-top">{slNo}</TableCell>
+                      <TableCell className="py-2 text-xs align-top">{format(new Date(t.date), 'dd/MM/yy')}</TableCell>
+                      <TableCell className="py-2 align-top" />
+                      <TableCell className="py-2 align-top"><Badge variant={getBadgeVariant(t.type)} className="text-[10px] h-5 capitalize">{t.type}</Badge></TableCell>
+                      <TableCell className="py-2 text-xs leading-tight align-top">{t.type === 'transfer' ? `${getAccountName(t.fromAccountId)} ➔ ${getAccountName(t.toAccountId)}` : getAccountName(t.accountId, t.paymentMethod)}</TableCell>
+                      <TableCell className="py-2 text-xs leading-tight align-top">
+                        <span className="font-medium text-blue-600">Multiple</span>
+                      </TableCell>
+                      <TableCell className="py-2 text-right font-mono text-red-600 text-xs font-bold align-top">
+                        {t.debit !== null ? formatCurrency(t.debit) : null}
+                      </TableCell>
+                      <TableCell className="py-2 text-right font-mono text-blue-600 text-xs font-bold align-top">
+                        {t.transfer !== null ? formatCurrency(t.transfer) : null}
+                      </TableCell>
+                      <TableCell className="py-2 text-right font-mono text-green-600 text-xs font-bold align-top">
+                        {t.credit !== null ? formatCurrency(t.credit) : null}
+                      </TableCell>
+                      <TableCell
+                        className={cn("py-2 text-right font-mono text-xs align-top cursor-pointer hover:underline underline-offset-4 decoration-primary/30", t.balance < 0 ? 'text-red-600' : '')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onBalanceClick?.(t);
+                        }}
+                      >
+                        {formatCurrency(t.balance)}
+                      </TableCell>
+                      <TableCell className="text-right print-hide py-2 align-top" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => onEditTransaction(t)}><Pencil className="h-3.5 w-3.5" /></Button>
+                          <AlertDialog>
+                            <AlertDialogTrigger asChild>
+                              <Button variant="ghost" size="icon" className="text-destructive h-7 w-7">
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </AlertDialogTrigger>
+                            <AlertDialogContent>
+                              <AlertDialogHeader>
+                                <AlertDialogTitle>Are you sure?</AlertDialogTitle>
+                                <AlertDialogDescription>This action cannot be undone.</AlertDialogDescription>
+                              </AlertDialogHeader>
+                              <AlertDialogFooter>
+                                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                                <AlertDialogAction onClick={() => handleDeleteTransaction(t)} className="bg-destructive">Delete</AlertDialogAction>
+                              </AlertDialogFooter>
+                            </AlertDialogContent>
+                          </AlertDialog>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                    {t.items!.map((item, i) => {
+                      const catName = categories.find(c => c.id === item.categoryId || c.name === item.category)?.name || item.category || "";
+                      const combinedCategory = `${catName}${item.subcategory ? ` / ${item.subcategory}` : ""}`;
+                      const isLastItem = i === t.items!.length - 1;
+                      const matched = isSubItemMatch(item);
+                      const catMatched = Boolean(trimmedQuery && combinedCategory.toLowerCase().includes(trimmedQuery));
+
+                      return (
+                        <TableRow
+                          key={`${t.id}-item-${i}`}
+                          className={cn(
+                            "hover:bg-muted/30",
+                            isLastItem ? "border-b" : "border-b border-muted/30",
+                            matched && "bg-primary/5"
+                          )}
+                        >
+                          <TableCell colSpan={2} className="p-0" />
+                          <TableCell className={cn("py-1.5 align-top", isLastItem && "pb-2.5")}>
+                            <div
+                              className={cn(
+                                "text-sm leading-tight",
+                                matched && "bg-primary/10 text-foreground font-medium rounded px-1 -mx-1"
+                              )}
+                            >
+                              {item.description}
+                            </div>
+                          </TableCell>
+                          <TableCell colSpan={2} className="p-0" />
+                          <TableCell className={cn("py-1.5 align-top text-[11px] text-muted-foreground leading-tight", isLastItem && "pb-2.5")}>
+                            <div
+                              className={cn(
+                                (matched || catMatched) && "bg-primary/10 text-foreground font-semibold rounded px-1 -mx-1"
+                              )}
+                            >
+                              {combinedCategory}
+                            </div>
+                          </TableCell>
+                          <TableCell className={cn("py-1.5 align-top text-right font-mono text-xs text-muted-foreground", isLastItem && "pb-2.5")}>
+                            {t.debit !== null ? (
+                              <span
+                                className={cn(
+                                  "leading-tight",
+                                  matched ? "bg-primary/10 text-red-600 font-semibold rounded px-1 -mx-1" : "opacity-70"
+                                )}
+                              >
+                                {formatCurrency(item.amount)}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className={cn("py-1.5 align-top text-right font-mono text-xs text-muted-foreground", isLastItem && "pb-2.5")}>
+                            {t.transfer !== null ? (
+                              <span
+                                className={cn(
+                                  "leading-tight",
+                                  matched ? "bg-primary/10 text-blue-600 font-semibold rounded px-1 -mx-1" : "opacity-70"
+                                )}
+                              >
+                                {formatCurrency(item.amount)}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className={cn("py-1.5 align-top text-right font-mono text-xs text-muted-foreground", isLastItem && "pb-2.5")}>
+                            {t.credit !== null ? (
+                              <span
+                                className={cn(
+                                  "leading-tight",
+                                  matched ? "bg-primary/10 text-green-600 font-semibold rounded px-1 -mx-1" : "opacity-70"
+                                )}
+                              >
+                                {formatCurrency(item.amount)}
+                              </span>
+                            ) : null}
+                          </TableCell>
+                          <TableCell className="p-0" />
+                          <TableCell className="p-0 print-hide" />
+                        </TableRow>
+                      );
+                    })}
+                  </React.Fragment>
+                );
+              }
+
               return (
                   <TableRow key={t.id} className="hover:bg-muted/50">
                       <TableCell className="py-2 text-xs">{slNo}</TableCell>
                       <TableCell className="py-2 text-xs">{format(new Date(t.date), 'dd/MM/yy')}</TableCell>
                       <TableCell className="py-2">
-                          {isMultiItem ? (
-                              <div className="flex flex-col gap-1">
-                                  <div className="h-5" />
-                                  <div className="flex flex-col gap-0.5">
-                                      {t.items!.map((item, i) => (
-                                          <div
-                                            key={i}
-                                            className={cn(
-                                              "text-sm leading-tight border-b border-muted/30 last:border-0 pb-1 mb-1 last:pb-0 last:mb-0",
-                                              isSubItemMatch(item) && "bg-primary/10 text-foreground font-medium rounded px-1 -mx-1"
-                                            )}
-                                          >
-                                              {item.description}
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-                          ) : (
-                              <div className={cn("text-sm leading-tight", loanInfo.descriptionClassName)}>
-                                  {loanInfo.description || t.description}
-                              </div>
-                          )}
+                          <div className={cn("text-sm leading-tight", loanInfo.descriptionClassName)}>
+                              {loanInfo.description || t.description}
+                          </div>
                       </TableCell>
                       <TableCell className="py-2"><Badge variant={getBadgeVariant(t.type)} className="text-[10px] h-5 capitalize">{t.type}</Badge></TableCell>
                       <TableCell className="py-2 text-xs leading-tight">{t.type === 'transfer' ? `${getAccountName(t.fromAccountId)} ➔ ${getAccountName(t.toAccountId)}` : getAccountName(t.accountId, t.paymentMethod)}</TableCell>
                       <TableCell className="py-2 text-xs leading-tight">
-                          {isMultiItem ? (
-                              <div className="flex flex-col gap-1">
-                                  <span className="font-medium text-blue-600 h-5 flex items-center">Multiple</span>
-                                  <div className="text-[10px] text-muted-foreground leading-tight space-y-0.5">
-                                      {Array.from(new Set(t.items?.map(item => {
-                                          const catName = categories.find(c => c.id === item.categoryId || c.name === item.category)?.name || item.category;
-                                          return `${catName}${item.subcategory ? ` / ${item.subcategory}` : ''}`;
-                                      }))).map((combined, i) => (
-                                          <div
-                                            key={i}
-                                            className={cn(
-                                              trimmedQuery && combined.toLowerCase().includes(trimmedQuery) && "bg-primary/10 text-foreground font-semibold rounded px-1 -mx-1"
-                                            )}
-                                          >
-                                            {combined}
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-                          ) : (
-                              <div className="flex flex-col">
-                                  <div>{loanInfo.category}</div>
-                                  {t.subcategory && <div className="text-[10px] text-muted-foreground">{t.subcategory}</div>}
-                              </div>
-                          )}
+                          <div className="flex flex-col">
+                              <div>{loanInfo.category}</div>
+                              {t.subcategory && <div className="text-[10px] text-muted-foreground">{t.subcategory}</div>}
+                          </div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-red-600 text-xs">
-                          {isMultiItem && t.debit !== null ? (
-                              <div className="flex flex-col gap-1">
-                                  <span className="font-bold h-5 flex items-center justify-end">{formatCurrency(t.debit)}</span>
-                                  <div className="flex flex-col gap-0.5 text-muted-foreground opacity-70">
-                                      {t.items!.map((item, i) => (
-                                          <div
-                                            key={i}
-                                            className={cn(
-                                              "leading-tight border-b border-muted/30 last:border-0 pb-1 mb-1 last:pb-0 last:mb-0",
-                                              isSubItemMatch(item) && "bg-primary/10 text-red-600 font-semibold opacity-100 rounded px-1 -mx-1"
-                                            )}
-                                          >
-                                              {formatCurrency(item.amount)}
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-                          ) : (
-                              t.debit !== null ? formatCurrency(t.debit) : null
-                          )}
+                          {t.debit !== null ? formatCurrency(t.debit) : null}
                       </TableCell>
                       <TableCell className="text-right font-mono text-blue-600 text-xs">
-                          {isMultiItem && t.transfer !== null ? (
-                              <div className="flex flex-col gap-1">
-                                  <span className="font-bold h-5 flex items-center justify-end">{formatCurrency(t.transfer)}</span>
-                                  <div className="flex flex-col gap-0.5 text-muted-foreground opacity-70">
-                                      {t.items!.map((item, i) => (
-                                          <div
-                                            key={i}
-                                            className={cn(
-                                              "leading-tight border-b border-muted/30 last:border-0 pb-1 mb-1 last:pb-0 last:mb-0",
-                                              isSubItemMatch(item) && "bg-primary/10 text-blue-600 font-semibold opacity-100 rounded px-1 -mx-1"
-                                            )}
-                                          >
-                                              {formatCurrency(item.amount)}
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-                          ) : (
-                              t.transfer !== null ? formatCurrency(t.transfer) : null
-                          )}
+                          {t.transfer !== null ? formatCurrency(t.transfer) : null}
                       </TableCell>
                       <TableCell className="text-right font-mono text-green-600 text-xs">
-                          {isMultiItem && t.credit !== null ? (
-                              <div className="flex flex-col gap-1">
-                                  <span className="font-bold h-5 flex items-center justify-end">{formatCurrency(t.credit)}</span>
-                                  <div className="flex flex-col gap-0.5 text-muted-foreground opacity-70">
-                                      {t.items!.map((item, i) => (
-                                          <div
-                                            key={i}
-                                            className={cn(
-                                              "leading-tight border-b border-muted/30 last:border-0 pb-1 mb-1 last:pb-0 last:mb-0",
-                                              isSubItemMatch(item) && "bg-primary/10 text-green-600 font-semibold opacity-100 rounded px-1 -mx-1"
-                                            )}
-                                          >
-                                              {formatCurrency(item.amount)}
-                                          </div>
-                                      ))}
-                                  </div>
-                              </div>
-                          ) : (
-                              t.credit !== null ? formatCurrency(t.credit) : null
-                          )}
+                          {t.credit !== null ? formatCurrency(t.credit) : null}
                       </TableCell>
                       <TableCell 
                         className={cn("text-right font-mono text-xs cursor-pointer hover:underline underline-offset-4 decoration-primary/30", t.balance < 0 ? 'text-red-600' : '')}

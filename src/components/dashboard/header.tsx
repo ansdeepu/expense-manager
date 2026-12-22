@@ -16,7 +16,6 @@ import {
   LogOut,
   Lock,
   Fingerprint,
-  Menu,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -26,18 +25,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { auth } from "@/lib/firebase";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuthState } from "@/hooks/use-auth-state";
 import { cn } from "@/lib/utils";
 import {
@@ -76,8 +68,8 @@ const generateColor = (str: string) => {
 export function Header() {
   const [user, loading] = useAuthState();
   const [clientLoaded, setClientLoaded] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [biometricEnrolled, setBiometricEnrolled] = useState(false);
+  const activeMobileNavRef = useRef<HTMLAnchorElement | null>(null);
   const { promptOpen, setPromptOpen } = useAutoBiometricSetupPrompt();
   const pathname = usePathname();
   const router = useRouter();
@@ -93,6 +85,16 @@ export function Header() {
       setBiometricEnrolled(false);
     }
   }, [clientLoaded, user?.email, pathname, promptOpen]);
+
+  useEffect(() => {
+    if (clientLoaded && activeMobileNavRef.current) {
+      activeMobileNavRef.current.scrollIntoView({
+        behavior: "smooth",
+        inline: "center",
+        block: "nearest",
+      });
+    }
+  }, [clientLoaded, pathname]);
 
   const getInitials = (name: string | null | undefined) => {
     if (!name) return "U";
@@ -123,50 +125,6 @@ export function Header() {
     <header className="sticky top-0 z-30 border-b border-border/80 bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/85">
       <div className="mx-auto flex h-16 w-full max-w-7xl items-center justify-between gap-4 px-4 md:px-6 lg:px-8">
         <div className="flex items-center gap-3 lg:gap-6 min-w-0">
-          <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
-            <SheetTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="lg:hidden -ml-2"
-                aria-label="Open navigation menu"
-              >
-                <Menu className="h-5 w-5" />
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="left" className="w-72 p-4">
-              <SheetHeader className="border-b pb-4 mb-4 text-left">
-                <SheetTitle className="flex items-center gap-2.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-                    <IndianRupee className="h-4 w-4" />
-                  </span>
-                  <span className="font-bold tracking-tight">RupeeFlow</span>
-                </SheetTitle>
-              </SheetHeader>
-              <nav className="flex flex-col gap-1">
-                {menuItems.map((item) => {
-                  const Icon = item.icon;
-                  const isActive = pathname === item.href;
-                  return (
-                    <Link
-                      key={item.href}
-                      href={item.href}
-                      onClick={() => setMobileMenuOpen(false)}
-                      className={cn(
-                        "flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors",
-                        isActive
-                          ? "bg-primary/10 text-primary font-semibold"
-                          : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                      )}
-                    >
-                      <Icon className="h-4 w-4" />
-                      <span>{item.label}</span>
-                    </Link>
-                  );
-                })}
-              </nav>
-            </SheetContent>
-          </Sheet>
 
           <Link
             href="/dashboard"
@@ -299,6 +257,34 @@ export function Header() {
           </DropdownMenu>
         </div>
       </div>
+
+      <nav
+        aria-label="Primary navigation"
+        className="lg:hidden border-t border-border/60 bg-card/95 overflow-x-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <div className="flex w-max min-w-full items-center gap-1.5 px-3 py-2">
+          {menuItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = pathname === item.href;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                ref={isActive ? activeMobileNavRef : null}
+                className={cn(
+                  "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                  isActive
+                    ? "border-primary/25 bg-primary/10 text-primary font-semibold shadow-sm"
+                    : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
 
       <BiometricSetupDialog
         open={promptOpen}
