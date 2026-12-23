@@ -675,6 +675,8 @@ export default function TransactionsPage(props: {
   const primaryAllBalance = (primaryAccount?.balance || 0) + cashWalletBalance + digitalWalletBalance;
   let primaryCardAvailable = 0;
   if(primaryCreditCard) primaryCardAvailable = (primaryCreditCard.limit || 0) - primaryCreditCard.balance;
+  const rawPrimaryCardExpenditure = primaryCreditCard ? (primaryCreditCard.limit || 0) - primaryCardAvailable : 0;
+  const primaryCardExpenditure = Math.abs(rawPrimaryCardExpenditure) < 0.01 ? 0 : rawPrimaryCardExpenditure;
   
   let primaryCardBalanceDifference: number | null = null;
   if (primaryCreditCard?.actualBalance !== undefined && primaryCreditCard?.actualBalance !== null) {
@@ -686,8 +688,8 @@ export default function TransactionsPage(props: {
        <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList className="grid grid-cols-8 gap-3 w-full h-auto p-1 bg-transparent">
             {primaryAccount && (
-                <TabsTrigger value={primaryAccount.id} asChild className="h-full p-0 col-span-4">
-                    <div className={cn("rounded-lg border-2 flex flex-col p-3 items-start text-left gap-2 cursor-pointer transition-shadow h-full w-full", activeTab === primaryAccount.id ? "shadow-lg border-primary bg-primary/5 dark:bg-primary/10" : "bg-card")}>
+                <TabsTrigger value={primaryAccount.id} asChild className="h-full p-0 col-span-4 whitespace-normal">
+                    <div className={cn("rounded-lg border-2 flex flex-col p-3 items-start text-left gap-2 cursor-pointer transition-shadow h-full w-full overflow-hidden", activeTab === primaryAccount.id ? "shadow-lg border-primary bg-primary/5 dark:bg-primary/10" : "bg-card")}>
                         <div className="w-full flex justify-between items-center">
                               <h3 className="font-semibold text-base">Primary ({primaryAccount.name})</h3>
                               <span className="font-bold text-lg text-primary">{formatCurrency(primaryAllBalance)}</span>
@@ -745,7 +747,7 @@ export default function TransactionsPage(props: {
                                 )}
                             </div>
                             {primaryCreditCard && (
-                                <div className="space-y-1">
+                                <div className="space-y-1 min-w-0">
                                     <Label className="text-[10px] uppercase tracking-wider text-muted-foreground whitespace-nowrap truncate block" title={primaryCreditCard.name}>{primaryCreditCard.name || 'Credit Card'}</Label>
                                     <div className="font-mono text-sm font-semibold cursor-pointer hover:underline" onClick={(e) => { e.stopPropagation(); handleAccountClick(primaryCreditCard); }}>{formatCurrency(primaryCardAvailable)}</div>
                                     <Input
@@ -756,8 +758,11 @@ export default function TransactionsPage(props: {
                                         onChange={(e) => debouncedUpdateAccount(primaryCreditCard.id, { actualBalance: e.target.value === '' ? null : parseFloat(e.target.value) })}
                                         onClick={(e) => e.stopPropagation()}
                                     />
+                                    <p className="text-[10px] font-medium text-muted-foreground pt-1 leading-tight whitespace-normal break-words">
+                                        Expenditure = <span className="inline-block font-mono">{formatCurrency(primaryCardExpenditure)}</span>
+                                    </p>
                                     {primaryCardBalanceDifference !== null && (
-                                        <p className={cn("text-[10px] font-medium pt-1", Math.abs(primaryCardBalanceDifference) < 0.01 ? "text-green-600" : "text-red-600")}>
+                                        <p className={cn("text-[10px] font-medium", Math.abs(primaryCardBalanceDifference) < 0.01 ? "text-green-600" : "text-red-600")}>
                                             Diff: {formatCurrency(primaryCardBalanceDifference)}
                                         </p>
                                     )}
